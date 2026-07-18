@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:speech_to_text/speech_to_text.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:http/http.dart' as http;
+import 'face.dart';
 
 const String _apiKey = String.fromEnvironment('CLAUDE_API_KEY');
 
@@ -100,13 +101,11 @@ class App67 extends StatelessWidget {
     return MaterialApp(
       title: '6-7',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData.dark().copyWith(scaffoldBackgroundColor: Colors.black),
+      theme: ThemeData.light().copyWith(scaffoldBackgroundColor: const Color(0xFFFBF2E3)),
       home: const Home67(),
     );
   }
 }
-
-enum _State { idle, listening, processing, speaking }
 
 class Home67 extends StatefulWidget {
   const Home67({super.key});
@@ -119,7 +118,7 @@ class _Home67State extends State<Home67> {
   final SpeechToText _stt = SpeechToText();
   final FlutterTts _tts = FlutterTts();
 
-  _State _state = _State.idle;
+  AppState _state = AppState.idle;
   String _transcript = '';
   String _response = '';
   bool _sttAvailable = false;
@@ -151,9 +150,9 @@ class _Home67State extends State<Home67> {
         debugPrint('[STT] status: $status  state=$_state');
         if ((status == 'done' || status == 'notListening') &&
             mounted &&
-            _state == _State.listening &&
+            _state == AppState.listening &&
             !_resultSent) {
-          setState(() => _state = _State.idle);
+          setState(() => _state = AppState.idle);
         }
       },
     );
@@ -166,10 +165,10 @@ class _Home67State extends State<Home67> {
     await _tts.setSpeechRate(_rate);
     await _tts.setPitch(_pitch);
     _tts.setCompletionHandler(() {
-      if (mounted) setState(() => _state = _State.idle);
+      if (mounted) setState(() => _state = AppState.idle);
     });
     _tts.setCancelHandler(() {
-      if (mounted) setState(() => _state = _State.idle);
+      if (mounted) setState(() => _state = AppState.idle);
     });
 
     // Load available voices
@@ -317,7 +316,7 @@ class _Home67State extends State<Home67> {
   }
 
   void _switchProfile(String profile) {
-    if (_state != _State.idle) return;
+    if (_state != AppState.idle) return;
     setState(() {
       _profile = profile;
       _transcript = '';
@@ -327,17 +326,17 @@ class _Home67State extends State<Home67> {
 
   Future<void> _onMicTap() async {
     switch (_state) {
-      case _State.listening:
+      case AppState.listening:
         await _stt.stop();
-        setState(() => _state = _State.idle);
+        setState(() => _state = AppState.idle);
         return;
-      case _State.speaking:
+      case AppState.speaking:
         await _tts.stop();
-        setState(() => _state = _State.idle);
+        setState(() => _state = AppState.idle);
         return;
-      case _State.processing:
+      case AppState.processing:
         return;
-      case _State.idle:
+      case AppState.idle:
         break;
     }
 
@@ -347,7 +346,7 @@ class _Home67State extends State<Home67> {
     }
 
     setState(() {
-      _state = _State.listening;
+      _state = AppState.listening;
       _transcript = '';
       _response = '';
       _resultSent = false;
@@ -371,7 +370,7 @@ class _Home67State extends State<Home67> {
 
   Future<void> _sendToClaude(String text) async {
     await _stt.stop();
-    setState(() => _state = _State.processing);
+    setState(() => _state = AppState.processing);
 
     try {
       final res = await http.post(
@@ -399,7 +398,7 @@ class _Home67State extends State<Home67> {
         await _applyVoiceSettings();
         setState(() {
           _response = reply;
-          _state = _State.speaking;
+          _state = AppState.speaking;
         });
         await _tts.speak(_toSpeech(reply));
       } else {
@@ -414,7 +413,7 @@ class _Home67State extends State<Home67> {
   String _toSpeech(String text) => text.replaceAll('6-7', '6 7');
 
   void _setError(String msg) {
-    if (mounted) setState(() { _response = msg; _state = _State.idle; });
+    if (mounted) setState(() { _response = msg; _state = AppState.idle; });
   }
 
   @override
@@ -427,16 +426,35 @@ class _Home67State extends State<Home67> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: Colors.black,
+      backgroundColor: const Color(0xFFFBF2E3),
       body: SafeArea(
         child: Column(
           children: [
+            // Face — fills available space above the bottom controls.
+            Expanded(
+              child: Center(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 400),
+                    child: AspectRatio(
+                      aspectRatio: 5 / 4,
+                      child: FaceWidget(
+                        appState: _state,
+                        onTap: _onMicTap,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+
+            // Bottom controls — profile toggle + settings.
             Padding(
-              padding: const EdgeInsets.only(top: 16),
+              padding: const EdgeInsets.fromLTRB(24, 0, 24, 36),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  // Profile toggle
                   ...['E', 'Moo'].map((p) {
                     final active = _profile == p;
                     return GestureDetector(
@@ -444,109 +462,52 @@ class _Home67State extends State<Home67> {
                       child: AnimatedContainer(
                         duration: const Duration(milliseconds: 200),
                         margin: const EdgeInsets.symmetric(horizontal: 6),
-                        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
+                        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
                         decoration: BoxDecoration(
                           borderRadius: BorderRadius.circular(20),
-                          color: active ? Colors.white.withAlpha(30) : Colors.transparent,
+                          color: active
+                              ? const Color(0xFF372B27).withAlpha(25)
+                              : Colors.transparent,
                           border: Border.all(
-                            color: active ? Colors.white38 : Colors.white12,
+                            color: active
+                                ? const Color(0xFF372B27).withAlpha(100)
+                                : const Color(0xFF372B27).withAlpha(30),
                           ),
                         ),
                         child: Text(
                           p,
                           style: TextStyle(
-                            color: active ? Colors.white : Colors.white30,
-                            fontSize: 13,
+                            color: active
+                                ? const Color(0xFF372B27)
+                                : const Color(0xFF372B27).withAlpha(80),
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
                             letterSpacing: 1,
                           ),
                         ),
                       ),
                     );
                   }),
-                  const SizedBox(width: 12),
-                  // Voice settings button
+                  const SizedBox(width: 16),
                   GestureDetector(
                     onTap: _openVoiceSettings,
                     child: Container(
-                      padding: const EdgeInsets.all(6),
+                      padding: const EdgeInsets.all(8),
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
-                        border: Border.all(color: Colors.white12),
+                        border: Border.all(
+                          color: const Color(0xFF372B27).withAlpha(50),
+                        ),
                       ),
-                      child: const Icon(Icons.tune, color: Colors.white30, size: 16),
+                      child: Icon(
+                        Icons.tune,
+                        color: const Color(0xFF372B27).withAlpha(120),
+                        size: 18,
+                      ),
                     ),
                   ),
                 ],
               ),
-            ),
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    if (_transcript.isEmpty && _response.isEmpty)
-                      Center(
-                        child: Text(
-                          "Hi, I'm 6-7!",
-                          style: TextStyle(
-                            color: Colors.white.withAlpha(80),
-                            fontSize: 26,
-                            fontWeight: FontWeight.w300,
-                            letterSpacing: 0.5,
-                          ),
-                        ),
-                      ),
-                    if (_transcript.isNotEmpty) ...[
-                      _label('You'),
-                      const SizedBox(height: 6),
-                      Text(
-                        _transcript,
-                        style: const TextStyle(color: Colors.white70, fontSize: 20, height: 1.4),
-                      ),
-                    ],
-                    if (_transcript.isNotEmpty && _response.isNotEmpty)
-                      const SizedBox(height: 28),
-                    if (_response.isNotEmpty) ...[
-                      _label('6-7'),
-                      const SizedBox(height: 6),
-                      Text(
-                        _response,
-                        style: const TextStyle(color: Colors.white, fontSize: 22, height: 1.45),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-            ),
-            Column(
-              children: [
-                GestureDetector(
-                  onTap: _onMicTap,
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 250),
-                    width: 90,
-                    height: 90,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: _buttonColor,
-                      boxShadow: _state == _State.listening
-                          ? [BoxShadow(color: Colors.redAccent.withAlpha(120), blurRadius: 24, spreadRadius: 6)]
-                          : _state == _State.speaking
-                              ? [BoxShadow(color: Colors.greenAccent.withAlpha(100), blurRadius: 24, spreadRadius: 4)]
-                              : null,
-                    ),
-                    child: Icon(_buttonIcon, color: Colors.white, size: 42),
-                  ),
-                ),
-                const SizedBox(height: 14),
-                Text(
-                  _stateLabel,
-                  style: const TextStyle(color: Colors.white38, fontSize: 13, letterSpacing: 0.5),
-                ),
-                const SizedBox(height: 40),
-              ],
             ),
           ],
         ),
@@ -554,33 +515,8 @@ class _Home67State extends State<Home67> {
     );
   }
 
-  Widget _label(String text) => Text(
-        text.toUpperCase(),
-        style: const TextStyle(color: Colors.white38, fontSize: 11, letterSpacing: 2),
-      );
-
   Widget _sheetLabel(String text) => Text(
         text,
         style: const TextStyle(color: Colors.white38, fontSize: 11, letterSpacing: 2),
       );
-
-  Color get _buttonColor => switch (_state) {
-        _State.idle => Colors.white.withAlpha(25),
-        _State.listening => Colors.redAccent,
-        _State.processing => Colors.orangeAccent.shade700,
-        _State.speaking => Colors.green.shade700,
-      };
-
-  IconData get _buttonIcon => switch (_state) {
-        _State.idle || _State.listening => Icons.mic,
-        _State.processing => Icons.hourglass_top_rounded,
-        _State.speaking => Icons.volume_up_rounded,
-      };
-
-  String get _stateLabel => switch (_state) {
-        _State.idle => 'tap to talk',
-        _State.listening => 'listening...',
-        _State.processing => 'thinking...',
-        _State.speaking => 'tap to stop',
-      };
 }
