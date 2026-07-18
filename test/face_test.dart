@@ -1,4 +1,5 @@
 import 'dart:ui';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:robot67/face.dart';
 
@@ -59,6 +60,49 @@ void main() {
       final a = _painter(FaceVisualState.idle);
       final b = _painter(FaceVisualState.idle);
       expect(a.shouldRepaint(b), isFalse);
+    });
+  });
+
+  group('FaceWidget', () {
+    testWidgets('renders a CustomPaint in every AppState', (tester) async {
+      for (final state in AppState.values) {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 300,
+                height: 240,
+                child: FaceWidget(appState: state, onTap: () {}),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(find.byType(CustomPaint), findsWidgets,
+            reason: 'CustomPaint missing for state $state');
+        expect(tester.takeException(), isNull);
+      }
+    });
+
+    testWidgets('calls onTap when tapped', (tester) async {
+      var tapped = false;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 300,
+              height: 240,
+              child: FaceWidget(
+                appState: AppState.idle,
+                onTap: () => tapped = true,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.byType(FaceWidget));
+      await tester.pump();
+      expect(tapped, isTrue);
     });
   });
 }

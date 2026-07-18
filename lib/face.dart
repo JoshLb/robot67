@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math';
 import 'package:flutter/material.dart';
 
@@ -249,4 +250,183 @@ class FacePainter extends CustomPainter {
       o.nodVal      != nodVal      ||
       o.mouthVal    != mouthVal    ||
       o.blinking    != blinking;
+}
+
+// ── FaceWidget ────────────────────────────────────────────────────────────────
+
+class FaceWidget extends StatefulWidget {
+  const FaceWidget({
+    super.key,
+    required this.appState,
+    required this.onTap,
+  });
+
+  final AppState   appState;
+  final VoidCallback onTap;
+
+  @override
+  State<FaceWidget> createState() => _FaceWidgetState();
+}
+
+class _FaceWidgetState extends State<FaceWidget> with TickerProviderStateMixin {
+  FaceVisualState _visual = FaceVisualState.idle;
+
+  // One controller per looping animation; started/stopped on state change.
+  late final AnimationController _breathe; // idle & sleep breathing
+  late final AnimationController _glance;  // idle eye glance, 7.5 s forward
+  late final AnimationController _ping;    // listening ring pulse, 2.1 s forward
+  late final AnimationController _sway;    // thinking head sway, 1.3 s reverse
+  late final AnimationController _bob;     // thinking dot bob, 1.5 s forward
+  late final AnimationController _nod;     // talking head nod, 0.7 s reverse
+  late final AnimationController _mouth;   // talking mock amplitude, 1 s forward
+
+  bool   _blinking = false;
+  Timer? _blinkTimer;
+  Timer? _sleepTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _breathe = _ctrl(5000);
+    _glance  = _ctrl(7500);
+    _ping    = _ctrl(2100);
+    _sway    = _ctrl(1300);
+    _bob     = _ctrl(1500);
+    _nod     = _ctrl(700);
+    _mouth   = _ctrl(1000);
+    _enterState(_toVisual(widget.appState));
+  }
+
+  AnimationController _ctrl(int ms) =>
+      AnimationController(vsync: this, duration: Duration(milliseconds: ms))
+        ..addListener(() => setState(() {}));
+
+  FaceVisualState _toVisual(AppState s) => switch (s) {
+    AppState.idle       => FaceVisualState.idle,
+    AppState.listening  => FaceVisualState.listening,
+    AppState.processing => FaceVisualState.thinking,
+    AppState.speaking   => FaceVisualState.talking,
+  };
+
+  @override
+  void didUpdateWidget(FaceWidget old) {
+    super.didUpdateWidget(old);
+    if (old.appState == widget.appState) return;
+    _enterState(_toVisual(widget.appState));
+  }
+
+  void _enterState(FaceVisualState next) {
+    // Stop all controllers and clear timers before switching.
+    for (final c in [_breathe, _glance, _ping, _sway, _bob, _nod, _mouth]) {
+      c.stop();
+    }
+    _blinkTimer?.cancel();
+    _sleepTimer?.cancel();
+
+    setState(() => _visual = next);
+
+    switch (next) {
+      case FaceVisualState.idle:
+        _breathe.duration = const Duration(seconds: 5);
+        _breathe.repeat(reverse: true);
+        _glance.repeat();
+        _armSleep();
+        _scheduleBlink();
+      case FaceVisualState.sleep:
+        _breathe.duration = const Duration(milliseconds: 4600);
+        _breathe.repeat(reverse: true);
+        // No blink during sleep.
+      case FaceVisualState.listening:
+        _ping.repeat();
+        _scheduleBlink();
+      case FaceVisualState.thinking:
+        _sway.repeat(reverse: true);
+        _bob.repeat();
+        _scheduleBlink();
+      case FaceVisualState.talking:
+        _nod.repeat(reverse: true);
+        _mouth.repeat();
+        _scheduleBlink();
+    }
+  }
+
+  void _scheduleBlink() {
+    _blinkTimer?.cancel();
+    _blinkTimer = Timer(
+      Duration(milliseconds: 2200 + Random().nextInt(2600)),
+      () {
+        if (!mounted) return;
+        setState(() => _blinking = true);
+        Future.delayed(const Duration(milliseconds: 90), () {
+          if (!mounted) return;
+          setState(() => _blinking = false);
+          _scheduleBlink();
+        });
+      },
+    );
+  }
+
+  void _armSleep() {
+    _sleepTimer?.cancel();
+    _sleepTimer = Timer(kSleepAfter, () {
+      if (mounted && _visual == FaceVisualState.idle) {
+        _enterState(FaceVisualState.sleep);
+      }
+    });
+  }
+
+  void _handleTap() {
+    // Wake from sleep immediately; then let the parent's onTap drive the pipeline.
+    if (_visual == FaceVisualState.sleep) {
+      _enterState(FaceVisualState.idle);
+    }
+    widget.onTap();
+  }
+
+  @override
+  void dispose() {
+    for (final c in [_breathe, _glance, _ping, _sway, _bob, _nod, _mouth]) {
+      c.dispose();
+    }
+    _blinkTimer?.cancel();
+    _sleepTimer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: _handleTap,
+      child: Container(
+        decoration: BoxDecoration(
+          color: const Color(0xFFF3E4CC),
+          borderRadius: BorderRadius.circular(34),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withAlpha(115),
+              blurRadius: 50,
+              offset: const Offset(0, 18),
+            ),
+          ],
+        ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(34),
+          child: CustomPaint(
+            painter: FacePainter(
+              visualState: _visual,
+              breatheVal:  _breathe.value,
+              glanceVal:   _glance.value,
+              pingVal:     _ping.value,
+              swayVal:     _sway.value,
+              bobVal:      _bob.value,
+              nodVal:      _nod.value,
+              mouthVal:    _mouth.value,
+              blinking:    _blinking,
+            ),
+            child: const SizedBox.expand(),
+          ),
+        ),
+      ),
+    );
+  }
 }
