@@ -5,6 +5,7 @@ import 'package:flutter_tts/flutter_tts.dart';
 import 'agent.dart';
 import 'face.dart';
 import 'speech.dart';
+import 'wake_word.dart';
 
 const String _apiKey = String.fromEnvironment('CLAUDE_API_KEY');
 
@@ -106,7 +107,9 @@ class _Home67State extends State<Home67> {
   String _response = '';
   bool _sttAvailable = false;
   bool _resultSent = false;
+  bool _wakeWordAvailable = false;
   late final Agent67 _agent;
+  late final WakeWordDetector _wakeWord;
 
   // Latency instrumentation (WS11) — timed per turn, printed once TTS starts.
   final Stopwatch _sttStopwatch = Stopwatch();
@@ -125,8 +128,18 @@ class _Home67State extends State<Home67> {
   void initState() {
     super.initState();
     _agent = Agent67(systemPrompt: _spine, llm: ClaudeClient(apiKey: _apiKey));
+    _wakeWord = WakeWordDetector(onDetected: _onMicTap);
     _initStt();
     _initTts();
+    _initWakeWord();
+  }
+
+  Future<void> _initWakeWord() async {
+    _wakeWordAvailable = await _wakeWord.init();
+    debugPrint('[WakeWord] available: $_wakeWordAvailable');
+    if (_wakeWordAvailable && mounted && _state == AppState.idle) {
+      _wakeWord.start();
+    }
   }
 
   Future<void> _initStt() async {
@@ -141,7 +154,7 @@ class _Home67State extends State<Home67> {
             mounted &&
             _state == AppState.listening &&
             !_resultSent) {
-          setState(() => _state = AppState.idle);
+          _goIdle();
         }
       },
     );
@@ -154,10 +167,10 @@ class _Home67State extends State<Home67> {
     await _tts.setSpeechRate(_rate);
     await _tts.setPitch(_pitch);
     _tts.setCompletionHandler(() {
-      if (mounted) setState(() => _state = AppState.idle);
+      if (mounted) _goIdle();
     });
     _tts.setCancelHandler(() {
-      if (mounted) setState(() => _state = AppState.idle);
+      if (mounted) _goIdle();
     });
     _tts.setStartHandler(() {
       _ttsStopwatch.stop();
@@ -316,11 +329,11 @@ class _Home67State extends State<Home67> {
     switch (_state) {
       case AppState.listening:
         await _stt.stop();
-        setState(() => _state = AppState.idle);
+        _goIdle();
         return;
       case AppState.speaking:
         await _tts.stop();
-        setState(() => _state = AppState.idle);
+        _goIdle();
         return;
       case AppState.processing:
         return;
@@ -339,6 +352,8 @@ class _Home67State extends State<Home67> {
       _response = '';
       _resultSent = false;
     });
+
+    if (_wakeWordAvailable) _wakeWord.stop();
 
     _sttStopwatch
       ..reset()
@@ -390,13 +405,21 @@ class _Home67State extends State<Home67> {
   }
 
   void _setError(String msg) {
-    if (mounted) setState(() { _response = msg; _state = AppState.idle; });
+    if (!mounted) return;
+    setState(() => _response = msg);
+    _goIdle();
+  }
+
+  void _goIdle() {
+    setState(() => _state = AppState.idle);
+    if (_wakeWordAvailable) _wakeWord.start();
   }
 
   @override
   void dispose() {
     _stt.cancel();
     _tts.stop();
+    _wakeWord.dispose();
     super.dispose();
   }
 
