@@ -62,6 +62,41 @@ const String _classifierInputName = 'input';
 // documented warm-up/debounce period and should be forced to 0.0.
 const int _predictionWarmupCount = 5;
 
+/// Rolling state for the streaming feature pipeline (findings §3.2-§3.3),
+/// plus the "already fired this session" latch (findings §1-§2). Kept as
+/// its own small class — rather than loose fields on [WakeWordDetector] —
+/// so [reset] is one coherent operation ("go back to a clean listening
+/// session") and so it can be unit-tested without touching the concrete
+/// `AudioRecorder`/`OrtSession` I/O the rest of the detector depends on.
+@visibleForTesting
+class WakeWordPipelineState {
+  final List<Float32List> melspecBuffer = <Float32List>[];
+  final List<Float32List> embeddingBuffer = <Float32List>[];
+  int melFramesSinceEmbedding = 0;
+  int predictionCount = 0;
+
+  // Set the instant a detection fires; suppresses further `onDetected()`
+  // calls from frames already in flight in `_processingChain` until the
+  // next `reset()` re-arms the detector (findings §1/§2 — without this, a
+  // second queued frame can fire again after the caller has already
+  // transitioned state on the first detection, racing its own reaction).
+  bool fired = false;
+
+  /// Clears all rolling state back to its initial/empty shape, re-arming
+  /// the warm-up period and detection latch for a fresh listening session.
+  /// Must be called on every `start()` — otherwise a prior detection's
+  /// trailing audio (still sitting in the mel/embedding buffers) and
+  /// warm-up count can cause an immediate false re-trigger the moment
+  /// listening resumes, with no one speaking (finding §2).
+  void reset() {
+    fired = false;
+    melspecBuffer.clear();
+    embeddingBuffer.clear();
+    melFramesSinceEmbedding = 0;
+    predictionCount = 0;
+  }
+}
+
 class WakeWordDetector {
   WakeWordDetector({required this.onDetected});
 
@@ -80,11 +115,7 @@ class WakeWordDetector {
   OrtSession? _embeddingSession;
   OrtSession? _classifierSession;
 
-  // Rolling state for the streaming feature pipeline (findings §3.2-§3.3).
-  final List<Float32List> _melspecBuffer = <Float32List>[];
-  final List<Float32List> _embeddingBuffer = <Float32List>[];
-  int _melFramesSinceEmbedding = 0;
-  int _predictionCount = 0;
+  final WakeWordPipelineState _pipeline = WakeWordPipelineState();
 
   // Serializes frame processing so overlapping async ONNX inference calls
   // (from consecutive audio chunks) never run concurrently against the
@@ -120,6 +151,8 @@ class WakeWordDetector {
   void start() {
     if (!_ready || _running) return;
     _running = true;
+    // Re-arm for a fresh listening session — see WakeWordPipelineState.reset.
+    _pipeline.reset();
     _startStream();
   }
 
@@ -131,6 +164,11 @@ class WakeWordDetector {
       // before `startStream()`. It's a cheap no-op if permission was already
       // granted (e.g. by another package), so it's safe to call every start.
       final granted = await _recorder.hasPermission();
+      if (!_running) {
+        // stop() landed while permission was pending. Nothing was created
+        // yet, so just bail out without touching state stop() already set.
+        return;
+      }
       if (!granted) {
         debugPrint('[WakeWord] microphone permission not granted');
         _running = false;
@@ -149,6 +187,14 @@ class WakeWordDetector {
           numChannels: 1,
         ),
       );
+      if (!_running) {
+        // stop() landed while startStream() was pending. The recorder is
+        // now actively streaming even though the caller believes we're
+        // stopped — tear it down instead of installing a live subscription
+        // that would keep the mic hot (finding §3).
+        await _recorder.stop();
+        return;
+      }
       _subscription = stream.listen(_onAudioChunk);
     } catch (e) {
       // Fail safe: if permission-checking or stream-starting throws, don't
@@ -170,6 +216,11 @@ class WakeWordDetector {
   }
 
   Future<void> _processFrame(Uint8List frame) async {
+    // Already fired for this listening session — frames still queued in
+    // `_processingChain` from before the caller reacted to the first
+    // detection must not trigger a second `onDetected()` call (finding §1).
+    // Only `start()` (via `_pipeline.reset()`) re-arms this.
+    if (_pipeline.fired) return;
     final melSession = _melspectrogramSession;
     final embSession = _embeddingSession;
     final clsSession = _classifierSession;
@@ -183,7 +234,9 @@ class WakeWordDetector {
         embSession,
         clsSession,
       );
+      if (_pipeline.fired) return;
       if (confidence >= _detectionThreshold) {
+        _pipeline.fired = true;
         onDetected();
       }
     } catch (e) {
@@ -232,24 +285,24 @@ class WakeWordDetector {
     // frames and append to the rolling melspectrogram buffer.
     final newFrameCount = processed.length ~/ _melBins;
     for (var i = 0; i < newFrameCount; i++) {
-      _melspecBuffer.add(
+      _pipeline.melspecBuffer.add(
         Float32List.fromList(
           processed.sublist(i * _melBins, (i + 1) * _melBins),
         ),
       );
     }
-    while (_melspecBuffer.length > _melspecBufferMaxLen) {
-      _melspecBuffer.removeAt(0);
+    while (_pipeline.melspecBuffer.length > _melspecBufferMaxLen) {
+      _pipeline.melspecBuffer.removeAt(0);
     }
-    _melFramesSinceEmbedding += newFrameCount;
+    _pipeline.melFramesSinceEmbedding += newFrameCount;
 
     // Stage 2: embedding. Findings §3.2 — sliding window of 76 mel frames,
     // reshaped (batch, 76, 32, 1), advancing every 8 new mel frames.
     // Input tensor name 'input_1'.
-    while (_melFramesSinceEmbedding >= _embeddingStepSize &&
-        _melspecBuffer.length >= _embeddingWindowSize) {
-      final window = _melspecBuffer.sublist(
-        _melspecBuffer.length - _embeddingWindowSize,
+    while (_pipeline.melFramesSinceEmbedding >= _embeddingStepSize &&
+        _pipeline.melspecBuffer.length >= _embeddingWindowSize) {
+      final window = _pipeline.melspecBuffer.sublist(
+        _pipeline.melspecBuffer.length - _embeddingWindowSize,
       );
       final windowFlat = Float32List(_embeddingWindowSize * _melBins);
       for (var i = 0; i < _embeddingWindowSize; i++) {
@@ -263,13 +316,13 @@ class WakeWordDetector {
       ]);
       final embOutputs = await embSession.run({'input_1': embInput});
       final embRaw = await embOutputs.values.first.asFlattenedList();
-      _embeddingBuffer.add(
+      _pipeline.embeddingBuffer.add(
         Float32List.fromList(embRaw.map((v) => (v as num).toDouble()).toList()),
       );
-      while (_embeddingBuffer.length > _featureBufferMaxLen) {
-        _embeddingBuffer.removeAt(0);
+      while (_pipeline.embeddingBuffer.length > _featureBufferMaxLen) {
+        _pipeline.embeddingBuffer.removeAt(0);
       }
-      _melFramesSinceEmbedding -= _embeddingStepSize;
+      _pipeline.melFramesSinceEmbedding -= _embeddingStepSize;
     }
 
     // Stage 3: classifier. Findings §3.3-§3.4 — window of the most recent
@@ -277,11 +330,11 @@ class WakeWordDetector {
     // (1, _classifierWindowSize, 96); sigmoid confidence read from
     // prediction[0][0][0]. First `_predictionWarmupCount` predictions are
     // forced to 0.0 (documented warm-up/debounce period).
-    if (_embeddingBuffer.length < _classifierWindowSize) {
+    if (_pipeline.embeddingBuffer.length < _classifierWindowSize) {
       return 0.0;
     }
-    final window = _embeddingBuffer.sublist(
-      _embeddingBuffer.length - _classifierWindowSize,
+    final window = _pipeline.embeddingBuffer.sublist(
+      _pipeline.embeddingBuffer.length - _classifierWindowSize,
     );
     final windowFlat = Float32List(_classifierWindowSize * _embeddingDim);
     for (var i = 0; i < _classifierWindowSize; i++) {
@@ -298,8 +351,8 @@ class WakeWordDetector {
     ]);
     final clsOutputs = await clsSession.run({_classifierInputName: clsInput});
     final clsRaw = await clsOutputs.values.first.asFlattenedList();
-    _predictionCount++;
-    if (_predictionCount <= _predictionWarmupCount) {
+    _pipeline.predictionCount++;
+    if (_pipeline.predictionCount <= _predictionWarmupCount) {
       return 0.0;
     }
     return (clsRaw.first as num).toDouble();

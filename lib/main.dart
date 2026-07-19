@@ -173,6 +173,12 @@ class _Home67State extends State<Home67> {
       if (mounted) _goIdle();
     });
     _tts.setStartHandler(() {
+      // `_previewVoice` calls `speak()` without ever starting
+      // `_ttsStopwatch` — only real conversation turns do that, right
+      // before their own `speak()` call. Skip logging when the stopwatch
+      // isn't actually running so preview doesn't print stale/misleading
+      // latency numbers left over from (or absent from) a prior turn.
+      if (!_ttsStopwatch.isRunning) return;
       _ttsStopwatch.stop();
       final ttsMs = _ttsStopwatch.elapsedMilliseconds;
       debugPrint(

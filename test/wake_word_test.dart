@@ -50,4 +50,65 @@ void main() {
       ]);
     });
   });
+
+  // Covers findings §1 (missing debounce / self-cancelling double-trigger)
+  // and §2 (detector state never resets across stop()/start(), causing a
+  // false re-trigger) from the whole-branch review. WakeWordDetector itself
+  // can't be unit-tested end-to-end — it constructs a concrete
+  // AudioRecorder and OnnxRuntime internally with no injection seam, and
+  // init() loads real ONNX model assets over a platform channel — but the
+  // rolling pipeline state (the `fired` latch plus the mel/embedding
+  // buffers and counters) was pulled out into its own WakeWordPipelineState
+  // class specifically so this reset behavior is testable without any of
+  // that I/O.
+  group('WakeWordPipelineState', () {
+    test('starts with an empty/unfired initial state', () {
+      final state = WakeWordPipelineState();
+      expect(state.fired, isFalse);
+      expect(state.melspecBuffer, isEmpty);
+      expect(state.embeddingBuffer, isEmpty);
+      expect(state.melFramesSinceEmbedding, 0);
+      expect(state.predictionCount, 0);
+    });
+
+    test(
+      'reset() clears every field back to its initial/empty shape after '
+      'a detection, so a restart cannot fire again on stale data',
+      () {
+        final state = WakeWordPipelineState()
+          ..fired = true
+          ..melspecBuffer.add(Float32List(32))
+          ..embeddingBuffer.add(Float32List(96))
+          ..melFramesSinceEmbedding = 5
+          ..predictionCount = 8; // past the warm-up threshold
+
+        state.reset();
+
+        expect(state.fired, isFalse);
+        expect(state.melspecBuffer, isEmpty);
+        expect(state.embeddingBuffer, isEmpty);
+        expect(state.melFramesSinceEmbedding, 0);
+        expect(state.predictionCount, 0);
+      },
+    );
+
+    test(
+      'fired latches independently of the buffers, matching how '
+      '_processFrame gates on it before running the pipeline',
+      () {
+        final state = WakeWordPipelineState();
+        expect(state.fired, isFalse, reason: 'not fired yet — frames should be processed');
+
+        state.fired = true;
+        expect(
+          state.fired,
+          isTrue,
+          reason:
+              'once set, a caller (WakeWordDetector._processFrame) checking '
+              'this flag must skip further processing/onDetected() calls '
+              'until reset() runs',
+        );
+      },
+    );
+  });
 }
