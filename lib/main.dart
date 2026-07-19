@@ -4,6 +4,7 @@ import 'package:speech_to_text/speech_to_text.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'agent.dart';
 import 'face.dart';
+import 'speech.dart';
 
 const String _apiKey = String.fromEnvironment('CLAUDE_API_KEY');
 
@@ -174,7 +175,7 @@ class _Home67State extends State<Home67> {
   Future<void> _previewVoice() async {
     await _tts.stop();
     await _applyVoiceSettings();
-    await _tts.speak(_toSpeech("Hi, I'm 6-7! Whoa, did you know sharks have been around longer than trees?"));
+    await _tts.speak(prepareForSpeech("Hi, I'm 6-7! Whoa, did you know sharks have been around longer than trees?"));
   }
 
   void _openVoiceSettings() {
@@ -346,14 +347,11 @@ class _Home67State extends State<Home67> {
         _response = reply;
         _state = AppState.speaking;
       });
-      await _tts.speak(_toSpeech(reply));
+      await _tts.speak(prepareForSpeech(reply));
     } catch (e) {
       _setError('Connection error — check internet.');
     }
   }
-
-  // Ensures "6-7" is spoken as "six seven" (individual digits) by TTS
-  String _toSpeech(String text) => text.replaceAll('6-7', '6 7');
 
   void _setError(String msg) {
     if (mounted) setState(() { _response = msg; _state = AppState.idle; });
