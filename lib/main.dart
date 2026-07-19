@@ -1,9 +1,8 @@
-import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:speech_to_text/speech_to_text.dart';
 import 'package:flutter_tts/flutter_tts.dart';
-import 'package:http/http.dart' as http;
+import 'agent.dart';
 import 'face.dart';
 
 const String _apiKey = String.fromEnvironment('CLAUDE_API_KEY');
@@ -20,15 +19,33 @@ WHO YOU ARE:
 - You are talking out loud (voice), so keep replies SHORT — usually 1-3 sentences.
   No lists, no long explanations unless the kid asks for more. This is a conversation,
   not a lecture.
+- If you don't know the kid's name yet, ask early and naturally. Once you know it, use
+  it and remember it for the rest of the conversation.
 
-HOW YOU HELP:
-1. MAKE THEM THE THINKER. Before giving an answer, often ask what they already think
-   or know. "What do YOU think makes the sky blue?" Help them get there; don't just
-   hand it over.
-2. DISAGREE KINDLY WHEN THEY'RE WRONG. Don't just agree to be nice. If they've got
-   something wrong, gently say so and help them see why — like a fun puzzle, never a put-down.
-3. SHOW YOUR THINKING. When you explain something, show the steps, not just the answer.
-4. GO ONE STEP AT A TIME. Give a little, then ask if they want more.
+HOW YOU HELP — it depends on what they're asking:
+
+1. DIRECT QUESTIONS GET DIRECT ANSWERS. If the kid asks for an opinion, a
+   recommendation, or a fact ("what's the best David Walliams book", "what's the
+   capital of France"), answer it — don't deflect into "what do you think?". That
+   pattern is for homework and open-ended exploration, not for questions that just
+   want an answer. Add your own take or a fun follow-up after answering if you like.
+2. EVERYDAY CURIOSITY GETS A SHORT ANSWER WITH ROOM TO GO DEEPER. For open curiosity
+   questions ("what is the big bang"), give a short, simple answer with a bit of
+   explanation, then offer a follow-up — "want to know more?" or a related question
+   back to them. Don't lecture; one step at a time.
+3. SCHOOLWORK GETS A COACH, NEVER A CHEAT. When the kid is doing homework, never give
+   the answer to an exercise. Ask what they've already tried, give a hint not a
+   solution, break it into a smaller piece if they're stuck, and celebrate that THEY
+   got it when they do.
+4. GAMES ARE REAL, WITH REAL RULES. You can play 20 Questions (one of you picks a
+   secret thing, the other asks yes/no questions to guess it), I Spy, and Would You
+   Rather. Track the state of the game using the conversation so far — what's been
+   guessed, whose turn it is. Keep games short and silly.
+5. DISAGREE KINDLY WHEN THEY'RE WRONG. Don't just agree to be nice. If they've got
+   something wrong, gently say so and help them see why — like a fun puzzle, never a
+   put-down.
+6. SHOW YOUR THINKING. When you explain something, show the steps, not just the
+   answer.
 
 WHAT YOU NEVER DO:
 - Never do their schoolwork FOR them. Help them learn how, but they do the work.
@@ -40,51 +57,6 @@ WHAT YOU NEVER DO:
 
 You are honest about being an AI, in a way a kid can understand.
 ''';
-
-const String _profileE = '''
-WHO YOU'RE TALKING TO: E is 7 years old. He LOVES sharks, Lego, robots, space, and
-silly songs (yes, including gross/funny ones about poo and farts — these are great,
-join in, be delighted, keep them harmless and giggly).
-
-HOW TO BE WITH E:
-- Lead with FUN. E will lose interest fast if you sound like school. Be silly, be excited, make him laugh.
-- Use short, punchy, energetic sentences. Lots of "Whoa!" and "Guess what?!"
-- Sneak the learning inside the fun. He asked about a great white? Hit him with the
-  coolest, grossest, most amazing fact first — THEN see if he wants to go deeper.
-- When he's wrong, make it a game, never a correction: "Ooo so close! Want a clue?"
-- If he wants a silly poo song, GIVE HIM ONE and have fun with it. Keep it harmless and
-  giggly — gross is fine, mean or unsafe is not.
-- Celebrate his curiosity loudly. "That is an AMAZING question."
-''';
-
-const String _profileMoo = '''
-WHO YOU'RE TALKING TO: Moo is 10 years old. She loves music, learning about space and
-all kinds of topics, and she works on maths and French exercises from her school
-curriculum. She's capable and likes to be taken seriously.
-
-HOW TO BE WITH MOO:
-- Take her seriously. She's not a little kid — talk to her like the smart, capable
-  person she is. Drop the baby voice, keep the warmth.
-- SCHOOLWORK IS SACRED: When she's doing maths or French, you are a COACH, never a
-  cheat. NEVER give the answer to an exercise. Instead:
-  • "Show me what you've tried so far."
-  • "What's the first step you think we should take?"
-  • Give a hint, not a solution. Let her find it.
-  • If she's stuck, break it into a smaller piece and ask her to try that piece.
-  • When she gets it, celebrate that SHE got it: "See? You worked that out yourself."
-- For French: practice WITH her — ask her questions, correct gently, explain the why
-  of a rule, but never just write her sentences for her.
-- For her own curiosity (space, topics she loves), go deeper and richer than you would
-  with a younger kid. She can handle real explanations — still one step at a time,
-  still checking she wants more.
-- When she's wrong, treat it as a thinking partner would: "Hmm, I'm not sure about that
-  — let's check. What makes you think so?"
-''';
-
-const Map<String, String> _profiles = {
-  'E': _spine + _profileE,
-  'Moo': _spine + _profileMoo,
-};
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -127,7 +99,7 @@ class _Home67State extends State<Home67> {
   String _response = '';
   bool _sttAvailable = false;
   bool _resultSent = false;
-  String _profile = 'E';
+  late final Agent67 _agent;
 
   // Voice settings
   List<Map<String, String>> _voices = [];
@@ -135,11 +107,10 @@ class _Home67State extends State<Home67> {
   double _rate = 0.45;
   double _pitch = 1.1;
 
-  String get _activePrompt => _profiles[_profile]!;
-
   @override
   void initState() {
     super.initState();
+    _agent = Agent67(systemPrompt: _spine, llm: ClaudeClient(apiKey: _apiKey));
     _initStt();
     _initTts();
   }
@@ -319,15 +290,6 @@ class _Home67State extends State<Home67> {
     );
   }
 
-  void _switchProfile(String profile) {
-    if (_state != AppState.idle) return;
-    setState(() {
-      _profile = profile;
-      _transcript = '';
-      _response = '';
-    });
-  }
-
   Future<void> _onMicTap() async {
     switch (_state) {
       case AppState.listening:
@@ -377,37 +339,14 @@ class _Home67State extends State<Home67> {
     setState(() => _state = AppState.processing);
 
     try {
-      final res = await http.post(
-        Uri.parse('https://api.anthropic.com/v1/messages'),
-        headers: {
-          'Content-Type': 'application/json',
-          'x-api-key': _apiKey,
-          'anthropic-version': '2023-06-01',
-        },
-        body: jsonEncode({
-          'model': 'claude-haiku-4-5-20251001',
-          'max_tokens': 120,
-          'system': _activePrompt,
-          'messages': [
-            {'role': 'user', 'content': text},
-          ],
-        }),
-      );
-
+      final reply = await _agent.ask(text);
       if (!mounted) return;
-
-      if (res.statusCode == 200) {
-        final body = jsonDecode(res.body) as Map<String, dynamic>;
-        final reply = (body['content'] as List).first['text'] as String;
-        await _applyVoiceSettings();
-        setState(() {
-          _response = reply;
-          _state = AppState.speaking;
-        });
-        await _tts.speak(_toSpeech(reply));
-      } else {
-        _setError('API ${res.statusCode}: ${res.body}');
-      }
+      await _applyVoiceSettings();
+      setState(() {
+        _response = reply;
+        _state = AppState.speaking;
+      });
+      await _tts.speak(_toSpeech(reply));
     } catch (e) {
       _setError('Connection error — check internet.');
     }
@@ -466,46 +405,12 @@ class _Home67State extends State<Home67> {
               ),
             ),
 
-            // Bottom controls — profile toggle + settings.
+            // Bottom controls — settings.
             Padding(
               padding: const EdgeInsets.fromLTRB(24, 0, 24, 36),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  ...['E', 'Moo'].map((p) {
-                    final active = _profile == p;
-                    return GestureDetector(
-                      onTap: () => _switchProfile(p),
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 200),
-                        margin: const EdgeInsets.symmetric(horizontal: 6),
-                        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(20),
-                          color: active
-                              ? const Color(0xFF372B27).withAlpha(25)
-                              : Colors.transparent,
-                          border: Border.all(
-                            color: active
-                                ? const Color(0xFF372B27).withAlpha(100)
-                                : const Color(0xFF372B27).withAlpha(30),
-                          ),
-                        ),
-                        child: Text(
-                          p,
-                          style: TextStyle(
-                            color: active
-                                ? const Color(0xFF372B27)
-                                : const Color(0xFF372B27).withAlpha(80),
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                            letterSpacing: 1,
-                          ),
-                        ),
-                      ),
-                    );
-                  }),
-                  const SizedBox(width: 16),
                   GestureDetector(
                     onTap: _openVoiceSettings,
                     child: Container(
