@@ -8,6 +8,12 @@ import 'speech.dart';
 
 const String _apiKey = String.fromEnvironment('CLAUDE_API_KEY');
 
+// How long to wait after the kid stops talking before treating speech as
+// final. Too short cuts them off mid-thought; too long adds dead air.
+// 1500ms is a starting point — tune against real conversations using the
+// [Latency] stt= numbers this file now prints.
+const Duration _sttPauseFor = Duration(milliseconds: 1500);
+
 const String _spine = '''
 You are 6-7, a friendly voice helper that lives in a small robot with a screen face.
 You talk with kids and help them explore what they're curious about.
@@ -102,6 +108,13 @@ class _Home67State extends State<Home67> {
   bool _resultSent = false;
   late final Agent67 _agent;
 
+  // Latency instrumentation (WS11) — timed per turn, printed once TTS starts.
+  final Stopwatch _sttStopwatch = Stopwatch();
+  final Stopwatch _agentStopwatch = Stopwatch();
+  final Stopwatch _ttsStopwatch = Stopwatch();
+  int _sttMs = 0;
+  int _agentMs = 0;
+
   // Voice settings
   List<Map<String, String>> _voices = [];
   String? _selectedVoice;
@@ -145,6 +158,14 @@ class _Home67State extends State<Home67> {
     });
     _tts.setCancelHandler(() {
       if (mounted) setState(() => _state = AppState.idle);
+    });
+    _tts.setStartHandler(() {
+      _ttsStopwatch.stop();
+      final ttsMs = _ttsStopwatch.elapsedMilliseconds;
+      debugPrint(
+        '[Latency] stt=${_sttMs}ms agent=${_agentMs}ms tts_start=${ttsMs}ms '
+        'total=${_sttMs + _agentMs + ttsMs}ms',
+      );
     });
 
     // Load available voices
@@ -319,18 +340,24 @@ class _Home67State extends State<Home67> {
       _resultSent = false;
     });
 
+    _sttStopwatch
+      ..reset()
+      ..start();
+
     await _stt.listen(
       onResult: (result) {
         debugPrint('[STT] result: "${result.recognizedWords}" final=${result.finalResult}');
         if (!mounted) return;
         setState(() => _transcript = result.recognizedWords);
         if (result.finalResult && result.recognizedWords.isNotEmpty && !_resultSent) {
+          _sttStopwatch.stop();
+          _sttMs = _sttStopwatch.elapsedMilliseconds;
           _resultSent = true;
           _sendToClaude(result.recognizedWords);
         }
       },
       listenFor: const Duration(seconds: 20),
-      pauseFor: const Duration(seconds: 3),
+      pauseFor: _sttPauseFor,
       cancelOnError: true,
     );
   }
@@ -340,13 +367,22 @@ class _Home67State extends State<Home67> {
     setState(() => _state = AppState.processing);
 
     try {
+      _agentStopwatch
+        ..reset()
+        ..start();
       final reply = await _agent.ask(text);
+      _agentStopwatch.stop();
+      _agentMs = _agentStopwatch.elapsedMilliseconds;
+
       if (!mounted) return;
       await _applyVoiceSettings();
       setState(() {
         _response = reply;
         _state = AppState.speaking;
       });
+      _ttsStopwatch
+        ..reset()
+        ..start();
       await _tts.speak(prepareForSpeech(reply));
     } catch (e) {
       _setError('Connection error — check internet.');
