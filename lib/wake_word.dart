@@ -124,19 +124,40 @@ class WakeWordDetector {
   }
 
   Future<void> _startStream() async {
-    // Verified against ws12-api-findings.md §1.1 and §1.2: `startStream`
-    // returns a `Future<Stream<Uint8List>>` (must be awaited), and
-    // `RecordConfig` takes `encoder`/`sampleRate`/`numChannels` for headless
-    // 16kHz/16-bit/mono raw PCM (AudioEncoder.pcm16bits is the headerless
-    // variant, distinct from AudioEncoder.wav which adds a WAV header).
-    final stream = await _recorder.startStream(
-      const RecordConfig(
-        encoder: AudioEncoder.pcm16bits,
-        sampleRate: _sampleRate,
-        numChannels: 1,
-      ),
-    );
-    _subscription = stream.listen(_onAudioChunk);
+    try {
+      // Verified against ws12-api-findings.md §1.4: `hasPermission()` both
+      // checks and (by default, `request: true`) requests the OS microphone
+      // permission; the package's own documented usage pattern calls this
+      // before `startStream()`. It's a cheap no-op if permission was already
+      // granted (e.g. by another package), so it's safe to call every start.
+      final granted = await _recorder.hasPermission();
+      if (!granted) {
+        debugPrint('[WakeWord] microphone permission not granted');
+        _running = false;
+        return;
+      }
+
+      // Verified against ws12-api-findings.md §1.1 and §1.2: `startStream`
+      // returns a `Future<Stream<Uint8List>>` (must be awaited), and
+      // `RecordConfig` takes `encoder`/`sampleRate`/`numChannels` for headless
+      // 16kHz/16-bit/mono raw PCM (AudioEncoder.pcm16bits is the headerless
+      // variant, distinct from AudioEncoder.wav which adds a WAV header).
+      final stream = await _recorder.startStream(
+        const RecordConfig(
+          encoder: AudioEncoder.pcm16bits,
+          sampleRate: _sampleRate,
+          numChannels: 1,
+        ),
+      );
+      _subscription = stream.listen(_onAudioChunk);
+    } catch (e) {
+      // Fail safe: if permission-checking or stream-starting throws, don't
+      // leave the detector wedged in a "started but never streaming" state
+      // with `_running` stuck `true` (which `start()` already set before
+      // this async call began) — reset it so a later `start()` can retry.
+      debugPrint('[WakeWord] failed to start audio stream: $e');
+      _running = false;
+    }
   }
 
   void _onAudioChunk(Uint8List chunk) {
