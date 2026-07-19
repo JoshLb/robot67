@@ -42,7 +42,7 @@ String prepareForSpeech(String text) {
   String _toSpeech(String text) => text.replaceAll('6-7', '6 7');
   ```
 - Add `import 'speech.dart';`
-- Replace the one call site — `await _tts.speak(_toSpeech(reply));` in `_sendToClaude` — with `await _tts.speak(prepareForSpeech(reply));`
+- Replace both call sites: `await _tts.speak(_toSpeech(reply));` in `_sendToClaude`, and `await _tts.speak(_toSpeech("Hi, I'm 6-7! ..."));` in `_previewVoice` — both become `prepareForSpeech(...)`. (Corrected during plan-writing: the original draft of this spec named only the `_sendToClaude` call site; `_previewVoice` has an identical one that would otherwise keep calling a deleted method.)
 
 The regex covers the common emoji Unicode blocks (misc symbols & pictographs, supplemental symbols, emoticons, transport/map symbols, dingbats, regional-indicator flag pairs) plus `\u{FE0F}` (variation selector, forces emoji-style rendering) and `\u{200D}` (zero-width joiner, used to combine emoji into sequences like 👨‍👩‍👧). This is a best-effort match against the ranges that actually show up in normal conversational text, not a byte-for-byte match against the full Unicode emoji database — that level of precision isn't worth a new dependency for this use case.
 
