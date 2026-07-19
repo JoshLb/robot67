@@ -59,8 +59,30 @@ class FacePainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    // If the canvas is wider than the face's natural ratio, extend the virtual
+    // viewbox horizontally to match — face art stays centred, extra space is
+    // cream background. If the canvas is taller/narrower, contain as normal.
+    final isWide = size.width / size.height > _vw / _vh;
+    final vw = isWide ? size.width / size.height * _vh : _vw;
+
+    final scale = isWide ? size.height / _vh : min(size.width / _vw, size.height / _vh);
+    final dx = (size.width  - vw * scale) / 2; // 0 when isWide
+    final dy = (size.height - _vh * scale) / 2;
+
     canvas.save();
-    canvas.scale(size.width / _vw, size.height / _vh);
+    canvas.translate(dx, dy);
+    canvas.scale(scale, scale);
+
+    // Shift face art to centre of the (possibly wider) viewbox.
+    canvas.translate((vw - _vw) / 2, 0);
+
+    // In landscape, zoom the face up around its centre so it reads well on a wide screen.
+    if (isWide) {
+      const zoom = 1.35;
+      canvas.translate(200, 165);
+      canvas.scale(zoom, zoom);
+      canvas.translate(-200, -165);
+    }
 
     // Face-group transform (breathe / sway / nod / tilt) around the face centre.
     canvas.save();
@@ -395,34 +417,47 @@ class _FaceWidgetState extends State<FaceWidget> with TickerProviderStateMixin {
 
   @override
   Widget build(BuildContext context) {
+    final isLandscape =
+        MediaQuery.of(context).orientation == Orientation.landscape;
+
+    // In landscape: flat cream fill, no rounded corners (face extends to edges).
+    // In portrait: cream panel with rounded corners and shadow.
+    final decoration = isLandscape
+        ? const BoxDecoration(color: Color(0xFFF3E4CC))
+        : BoxDecoration(
+            color: const Color(0xFFF3E4CC),
+            borderRadius: BorderRadius.circular(34),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withAlpha(115),
+                blurRadius: 50,
+                offset: const Offset(0, 18),
+              ),
+            ],
+          );
+
+    final radius = isLandscape ? BorderRadius.zero : BorderRadius.circular(34);
+
+    final painter = FacePainter(
+      visualState: _visual,
+      breatheVal:  _breathe.value,
+      glanceVal:   _glance.value,
+      pingVal:     _ping.value,
+      swayVal:     _sway.value,
+      bobVal:      _bob.value,
+      nodVal:      _nod.value,
+      mouthVal:    _mouth.value,
+      blinking:    _blinking,
+    );
+
     return GestureDetector(
       onTap: _handleTap,
       child: Container(
-        decoration: BoxDecoration(
-          color: const Color(0xFFF3E4CC),
-          borderRadius: BorderRadius.circular(34),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withAlpha(115),
-              blurRadius: 50,
-              offset: const Offset(0, 18),
-            ),
-          ],
-        ),
+        decoration: decoration,
         child: ClipRRect(
-          borderRadius: BorderRadius.circular(34),
+          borderRadius: radius,
           child: CustomPaint(
-            painter: FacePainter(
-              visualState: _visual,
-              breatheVal:  _breathe.value,
-              glanceVal:   _glance.value,
-              pingVal:     _ping.value,
-              swayVal:     _sway.value,
-              bobVal:      _bob.value,
-              nodVal:      _nod.value,
-              mouthVal:    _mouth.value,
-              blinking:    _blinking,
-            ),
+            painter: painter,
             child: const SizedBox.expand(),
           ),
         ),

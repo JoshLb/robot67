@@ -88,7 +88,11 @@ const Map<String, String> _profiles = {
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
+  await SystemChrome.setPreferredOrientations([
+    DeviceOrientation.portraitUp,
+    DeviceOrientation.landscapeLeft,
+    DeviceOrientation.landscapeRight,
+  ]);
   await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
   runApp(const App67());
 }
@@ -425,12 +429,25 @@ class _Home67State extends State<Home67> {
 
   @override
   Widget build(BuildContext context) {
+    final isLandscape = MediaQuery.of(context).orientation == Orientation.landscape;
+
+    // Landscape (docked): face fills the whole screen, wider virtual canvas.
+    if (isLandscape) {
+      return Scaffold(
+        backgroundColor: const Color(0xFFF3E4CC),
+        body: FaceWidget(
+          appState: _state,
+          onTap: _onMicTap,
+        ),
+      );
+    }
+
+    // Portrait: face centred with original proportions, controls at bottom.
     return Scaffold(
       backgroundColor: const Color(0xFFFBF2E3),
       body: SafeArea(
         child: Column(
           children: [
-            // Face — fills available space above the bottom controls.
             Expanded(
               child: Center(
                 child: Padding(
@@ -438,7 +455,7 @@ class _Home67State extends State<Home67> {
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(maxWidth: 400),
                     child: AspectRatio(
-                      aspectRatio: 5 / 4,
+                      aspectRatio: 400 / 340,
                       child: FaceWidget(
                         appState: _state,
                         onTap: _onMicTap,
