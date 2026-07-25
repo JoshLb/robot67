@@ -127,4 +127,67 @@ void main() {
       );
     });
   });
+
+  group('GeminiClient', () {
+    test('sends system instruction and history, parses the reply text', () async {
+      late http.Request captured;
+      final mock = MockClient((request) async {
+        captured = request as http.Request;
+        return http.Response(
+          jsonEncode({
+            'candidates': [
+              {
+                'content': {
+                  'parts': [
+                    {'text': 'hello kid'},
+                  ],
+                  'role': 'model',
+                },
+              },
+            ],
+          }),
+          200,
+        );
+      });
+      final client = GeminiClient(apiKey: 'test-key', httpClient: mock);
+
+      final reply = await client.ask('sys prompt', [
+        (role: 'user', content: 'hi'),
+        (role: 'assistant', content: 'hello'),
+      ]);
+
+      expect(reply, 'hello kid');
+      expect(captured.headers['x-goog-api-key'], 'test-key');
+      final body = jsonDecode(captured.body) as Map<String, dynamic>;
+      expect(body['systemInstruction'], {
+        'parts': [
+          {'text': 'sys prompt'},
+        ],
+      });
+      expect(body['contents'], [
+        {
+          'role': 'user',
+          'parts': [
+            {'text': 'hi'},
+          ],
+        },
+        {
+          'role': 'model',
+          'parts': [
+            {'text': 'hello'},
+          ],
+        },
+      ]);
+    });
+
+    test('throws on a non-200 response', () async {
+      final mock = MockClient((request) async => http.Response('server error', 500));
+      final client = GeminiClient(apiKey: 'test-key', httpClient: mock);
+
+      expect(
+        () => client.ask('sys', [(role: 'user', content: 'hi')]),
+        throwsException,
+      );
+    });
+  });
 }

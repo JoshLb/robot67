@@ -51,6 +51,56 @@ class ClaudeClient implements LlmClient {
   }
 }
 
+// ── GeminiClient — Google AI (Gemini) generateContent call ───────────────────
+
+class GeminiClient implements LlmClient {
+  GeminiClient({
+    required this.apiKey,
+    this.model = 'gemini-3.5-flash-lite',
+    http.Client? httpClient,
+  }) : _http = httpClient ?? http.Client();
+
+  final String apiKey;
+  final String model;
+  final http.Client _http;
+
+  @override
+  Future<String> ask(String systemPrompt, List<ChatMessage> history) async {
+    final res = await _http.post(
+      Uri.parse(
+        'https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent',
+      ),
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
+      body: jsonEncode({
+        'systemInstruction': {
+          'parts': [
+            {'text': systemPrompt},
+          ],
+        },
+        'contents': history
+            .map((m) => {
+                  'role': m.role == 'assistant' ? 'model' : 'user',
+                  'parts': [
+                    {'text': m.content},
+                  ],
+                })
+            .toList(),
+        'generationConfig': {'maxOutputTokens': 120},
+      }),
+    );
+
+    if (res.statusCode != 200) {
+      throw Exception('Gemini API ${res.statusCode}: ${res.body}');
+    }
+    final body = jsonDecode(res.body) as Map<String, dynamic>;
+    return (body['candidates'] as List).first['content']['parts'].first['text']
+        as String;
+  }
+}
+
 // ── Agent67 — session-scoped conversation history over any LlmClient ─────────
 
 class Agent67 {
