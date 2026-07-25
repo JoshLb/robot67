@@ -86,6 +86,24 @@ void main() {
 
       expect(agent.history, isEmpty);
     });
+
+    test('setLlm swaps the backend without clearing history', () async {
+      final first = _FakeLlm(['a']);
+      final agent = Agent67(systemPrompt: 'sys', llm: first);
+      await agent.ask('hello');
+
+      final second = _FakeLlm(['b']);
+      agent.setLlm(second);
+      await agent.ask('again');
+
+      expect(agent.history, [
+        (role: 'user', content: 'hello'),
+        (role: 'assistant', content: 'a'),
+        (role: 'user', content: 'again'),
+        (role: 'assistant', content: 'b'),
+      ]);
+      expect(second.calls.single.length, 3); // full history sent to the new backend
+    });
   });
 
   group('ClaudeClient', () {
@@ -188,6 +206,18 @@ void main() {
         () => client.ask('sys', [(role: 'user', content: 'hi')]),
         throwsException,
       );
+    });
+  });
+
+  group('buildLlmClient', () {
+    test('returns a ClaudeClient for LlmProvider.claude', () {
+      final client = buildLlmClient(LlmProvider.claude, claudeKey: 'ck', geminiKey: 'gk');
+      expect(client, isA<ClaudeClient>());
+    });
+
+    test('returns a GeminiClient for LlmProvider.gemini', () {
+      final client = buildLlmClient(LlmProvider.gemini, claudeKey: 'ck', geminiKey: 'gk');
+      expect(client, isA<GeminiClient>());
     });
   });
 }

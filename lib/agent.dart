@@ -101,19 +101,38 @@ class GeminiClient implements LlmClient {
   }
 }
 
+// ── LlmProvider — which backend Agent67 is currently using ───────────────────
+
+enum LlmProvider { claude, gemini }
+
+LlmClient buildLlmClient(
+  LlmProvider provider, {
+  required String claudeKey,
+  required String geminiKey,
+}) {
+  switch (provider) {
+    case LlmProvider.claude:
+      return ClaudeClient(apiKey: claudeKey);
+    case LlmProvider.gemini:
+      return GeminiClient(apiKey: geminiKey);
+  }
+}
+
 // ── Agent67 — session-scoped conversation history over any LlmClient ─────────
 
 class Agent67 {
   Agent67({required this.systemPrompt, required this.llm});
 
   final String systemPrompt;
-  final LlmClient llm;
+  LlmClient llm;
 
   static const _maxHistoryMessages = 40; // ~20 turns
 
   final List<ChatMessage> _history = [];
 
   List<ChatMessage> get history => List.unmodifiable(_history);
+
+  void setLlm(LlmClient newLlm) => llm = newLlm;
 
   /// Runs one conversational turn. On failure, the user turn is not recorded
   /// — a dropped request must not leave a dangling unanswered message in
