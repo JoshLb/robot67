@@ -5,15 +5,20 @@ import 'package:flutter_tts/flutter_tts.dart';
 import 'agent.dart';
 import 'face.dart';
 import 'speech.dart';
+import 'stt_turn.dart';
 import 'wake_word.dart';
 
 const String _apiKey = String.fromEnvironment('CLAUDE_API_KEY');
 
-// How long to wait after the kid stops talking before treating speech as
-// final. Too short cuts them off mid-thought; too long adds dead air.
-// 1500ms is a starting point — tune against real conversations using the
-// [Latency] stt= numbers this file now prints.
-const Duration _sttPauseFor = Duration(milliseconds: 1500);
+// How long to wait for silence before treating speech as final. On Android,
+// speech_to_text's pauseFor doubles as the "no speech detected yet" timeout
+// starting the instant listening begins — not just pause-after-speech. At
+// 1500ms this fired before kids had time to react to the tap and start
+// talking, cutting the turn off with error_speech_timeout before anything
+// was heard (confirmed via on-device logcat 2026-07-21). 3000ms restores
+// enough reaction time; tune against real conversations using the
+// [Latency] stt= numbers this file prints.
+const Duration _sttPauseFor = Duration(milliseconds: 3000);
 
 const String _spine = '''
 You are 6-7, a friendly voice helper that lives in a small robot with a screen face.
@@ -110,6 +115,7 @@ class _Home67State extends State<Home67> {
   bool _wakeWordAvailable = false;
   late final Agent67 _agent;
   late final WakeWordDetector _wakeWord;
+  final SttTurnAccumulator _sttTurn = SttTurnAccumulator();
 
   // Latency instrumentation (WS11) — timed per turn, printed once TTS starts.
   final Stopwatch _sttStopwatch = Stopwatch();
@@ -154,7 +160,15 @@ class _Home67State extends State<Home67> {
             mounted &&
             _state == AppState.listening &&
             !_resultSent) {
-          _goIdle();
+          final transcript = _sttTurn.finish();
+          if (transcript.isNotEmpty) {
+            _sttStopwatch.stop();
+            _sttMs = _sttStopwatch.elapsedMilliseconds;
+            _resultSent = true;
+            _sendToClaude(transcript);
+          } else {
+            _goIdle();
+          }
         }
       },
     );
@@ -359,6 +373,8 @@ class _Home67State extends State<Home67> {
       _resultSent = false;
     });
 
+    _sttTurn.reset();
+
     if (_wakeWordAvailable) _wakeWord.stop();
 
     _sttStopwatch
@@ -369,13 +385,8 @@ class _Home67State extends State<Home67> {
       onResult: (result) {
         debugPrint('[STT] result: "${result.recognizedWords}" final=${result.finalResult}');
         if (!mounted) return;
-        setState(() => _transcript = result.recognizedWords);
-        if (result.finalResult && result.recognizedWords.isNotEmpty && !_resultSent) {
-          _sttStopwatch.stop();
-          _sttMs = _sttStopwatch.elapsedMilliseconds;
-          _resultSent = true;
-          _sendToClaude(result.recognizedWords);
-        }
+        final live = _sttTurn.addResult(result.recognizedWords, isFinal: result.finalResult);
+        setState(() => _transcript = live);
       },
       listenFor: const Duration(seconds: 20),
       pauseFor: _sttPauseFor,
