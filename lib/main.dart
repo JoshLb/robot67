@@ -7,8 +7,11 @@ import 'face.dart';
 import 'speech.dart';
 import 'stt_turn.dart';
 import 'wake_word.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 const String _apiKey = String.fromEnvironment('CLAUDE_API_KEY');
+const String _geminiApiKey = String.fromEnvironment('GEMINI_API_KEY');
+const String _llmProviderPrefKey = 'llm_provider';
 
 // How long to wait for silence before treating speech as final. On Android,
 // speech_to_text's pauseFor doubles as the "no speech detected yet" timeout
@@ -115,6 +118,7 @@ class _Home67State extends State<Home67> {
   bool _wakeWordAvailable = false;
   late final Agent67 _agent;
   late final WakeWordDetector _wakeWord;
+  LlmProvider _llmProvider = LlmProvider.gemini;
   final SttTurnAccumulator _sttTurn = SttTurnAccumulator();
 
   // Latency instrumentation (WS11) — timed per turn, printed once TTS starts.
@@ -133,11 +137,15 @@ class _Home67State extends State<Home67> {
   @override
   void initState() {
     super.initState();
-    _agent = Agent67(systemPrompt: _spine, llm: ClaudeClient(apiKey: _apiKey));
+    _agent = Agent67(
+      systemPrompt: _spine,
+      llm: buildLlmClient(_llmProvider, claudeKey: _apiKey, geminiKey: _geminiApiKey),
+    );
     _wakeWord = WakeWordDetector(onDetected: _onMicTap);
     _initStt();
     _initTts();
     _initWakeWord();
+    _loadLlmProvider();
   }
 
   Future<void> _initWakeWord() async {
@@ -232,6 +240,60 @@ class _Home67State extends State<Home67> {
     await _tts.speak(prepareForSpeech("Hi, I'm 6-7! Whoa, did you know sharks have been around longer than trees?"));
   }
 
+  Future<void> _loadLlmProvider() async {
+    final prefs = await SharedPreferences.getInstance();
+    final stored = prefs.getString(_llmProviderPrefKey);
+    final provider = stored == 'claude' ? LlmProvider.claude : LlmProvider.gemini;
+    if (provider != _llmProvider && mounted) {
+      setState(() {
+        _llmProvider = provider;
+        _agent.setLlm(buildLlmClient(provider, claudeKey: _apiKey, geminiKey: _geminiApiKey));
+      });
+    }
+  }
+
+  Future<void> _persistLlmProvider(LlmProvider provider) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      _llmProviderPrefKey,
+      provider == LlmProvider.claude ? 'claude' : 'gemini',
+    );
+  }
+
+  void _setLlmProvider(LlmProvider provider) {
+    if (provider == _llmProvider) return;
+    setState(() {
+      _llmProvider = provider;
+      _agent.setLlm(buildLlmClient(provider, claudeKey: _apiKey, geminiKey: _geminiApiKey));
+    });
+    _persistLlmProvider(provider);
+  }
+
+  Widget _llmProviderChip(String label, LlmProvider provider, StateSetter setSheet) {
+    final selected = _llmProvider == provider;
+    return GestureDetector(
+      onTap: () {
+        _setLlmProvider(provider);
+        setSheet(() {});
+      },
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 10),
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: selected ? Colors.white : Colors.white12,
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            color: selected ? Colors.black : Colors.white54,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      ),
+    );
+  }
+
   void _openVoiceSettings() {
     showModalBottomSheet(
       context: context,
@@ -261,6 +323,16 @@ class _Home67State extends State<Home67> {
                     ),
                   ),
                   const SizedBox(height: 20),
+                  _sheetLabel('AI MODEL'),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(child: _llmProviderChip('Claude', LlmProvider.claude, setSheet)),
+                      const SizedBox(width: 8),
+                      Expanded(child: _llmProviderChip('Gemini', LlmProvider.gemini, setSheet)),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
                   _sheetLabel('SPEED'),
                   Slider(
                     value: _rate,
