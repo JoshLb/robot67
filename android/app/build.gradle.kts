@@ -23,6 +23,11 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        // Required by the spotify_sdk plugin: the Spotify auth library's own
+        // RedirectUriReceiverActivity manifest declaration is templated with
+        // these placeholders (see android/spotify-app-remote setup).
+        manifestPlaceholders["redirectSchemeName"] = "spotify-sdk"
+        manifestPlaceholders["redirectHostName"] = "auth"
     }
 
     buildTypes {

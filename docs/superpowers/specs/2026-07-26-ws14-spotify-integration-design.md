@@ -191,10 +191,41 @@ the full voice-loop-to-Spotify round trip end to end.
   `GEMINI_API_KEY` — no client secret is needed since auth goes through the
   SDK's user-facing flow, not a client-credentials flow.
 - Android manifest: add `com.spotify.music` to `<queries>` (Android 11+ package
-  visibility) and register the redirect URI's intent filter, per the
-  `spotify_sdk` plugin's setup docs.
-- Add the `spotify_sdk` package to `pubspec.yaml` and run its Android setup
-  script to pull in the `spotify-app-remote-*.aar`.
+  visibility). The redirect URI's intent filter does NOT need to be declared in
+  this app's manifest — the `com.spotify.android:auth` library declares
+  `RedirectUriReceiverActivity` in its own manifest, templated with
+  `${redirectSchemeName}`/`${redirectHostName}` placeholders (see below).
+- **Add the `spotify_sdk` package to `pubspec.yaml`, then set up the
+  `:spotify-app-remote` Gradle module by hand** — the plugin's own
+  `dart run spotify_sdk:android_setup` script and its docs both assume Groovy
+  `android/settings.gradle`/`android/app/build.gradle`, but a `flutter create`
+  project on a recent Flutter version uses Kotlin DSL
+  (`settings.gradle.kts`/`build.gradle.kts`) by default, which the script
+  doesn't detect (it errors or silently no-ops). This was discovered by
+  actually running `flutter run` and hitting `Project with path
+  ':spotify-app-remote' could not be found` — the setup script's own claims
+  (including a since-corrected earlier version of this doc, which wrongly
+  said "no manual AAR downloads required") don't hold for a `.kts` project.
+  Manual equivalent, mirroring exactly what the script does for Groovy
+  projects:
+  1. Download the latest `spotify-app-remote-release-*.aar` from
+     `https://github.com/spotify/android-sdk/releases/latest` into a new
+     `android/spotify-app-remote/` directory.
+  2. Add `android/spotify-app-remote/build.gradle` (plain Groovy is fine here
+     — Gradle allows per-subproject DSL mixing):
+     ```groovy
+     configurations.maybeCreate("default")
+     artifacts.add("default", file('spotify-app-remote-release-0.8.0.aar'))
+     ```
+  3. Add `include(":spotify-app-remote")` to `android/settings.gradle.kts`.
+  4. Add to `android/app/build.gradle.kts`'s `defaultConfig` block:
+     ```kotlin
+     manifestPlaceholders["redirectSchemeName"] = "spotify-sdk"
+     manifestPlaceholders["redirectHostName"] = "auth"
+     ```
+  These four steps are exactly what `AndroidModuleCreator` in the plugin's
+  own `bin/android_module_creator.dart` does for a Groovy project — just
+  hand-applied because the script can't find `.kts` files by that name.
 - **Enable "Block explicit content" on the logged-in Spotify account.** The
   explicit-content filter in `SpotifyController` only inspects the `explicit`
   flag on track objects — Spotify's playlist and artist objects don't carry
