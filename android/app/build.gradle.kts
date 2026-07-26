@@ -15,8 +15,11 @@ android {
     }
 
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
-        applicationId = "com.example.robot67"
+        // Real application ID (registered in the Spotify Developer Dashboard's
+        // Android packages, alongside the debug keystore SHA-1). Spotify's auth
+        // flow matches the installed app's package against this — it must not be
+        // the com.example.* placeholder, which Spotify rejects as invalid.
+        applicationId = "com.joshlb.robot67"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion

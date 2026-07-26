@@ -65,9 +65,17 @@ flutter analyze    # static analysis
 
 ## Status
 
-Proof-of-concept, actively evolving. The voice loop, face, wake word, and
-dual LLM backend are working end-to-end on a Pixel 7a. Spotify playback is
-code-complete and unit-tested but still needs Spotify Developer Dashboard
-registration and on-device verification before it's confirmed working — see
-the latest workstream doc under `docs/superpowers/plans/` for exactly what's
-left.
+Proof-of-concept, actively evolving. The voice loop, face, and dual LLM
+backend are working end-to-end on a Pixel 7a.
+
+Spotify playback is code-complete, unit-tested, and the app builds and runs on
+the Pixel. The Spotify Developer Dashboard app is registered (redirect URI
+`spotify-sdk://auth`; Android package `com.joshlb.robot67` with the debug
+keystore SHA-1). End-to-end playback still needs a final confirmation pass on
+the device — the last test session was cut short by a flaky USB link before a
+"play …" command could be verified through to audio. See the WS14 docs under
+`docs/superpowers/` and the project memory for the exact remaining checks.
+
+The on-device **wake word** ("hey 67") is currently disabled at runtime: its
+classifier model (`assets/wake_word/hey_67.onnx`) isn't bundled, so the app
+logs `WakeWord init failed` and falls back to tap-to-talk, which works fine.

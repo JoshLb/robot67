@@ -115,3 +115,29 @@ on every string before it's handed to TTS: strips emoji, and rewrites "6-7" to
   `SpotifyController`) unit-testable against a fake — follow that seam
   pattern rather than reaching for a mocking framework when adding new
   external integrations.
+
+## Android / Spotify build notes (non-obvious gotchas)
+
+- **`applicationId` is `com.joshlb.robot67`, but `namespace` (and
+  `MainActivity`'s package) is still `com.example.robot67`.** That mismatch is
+  intentional and valid: Spotify's auth flow matches the *installed* package
+  (`applicationId`) against the Android package registered in the Spotify
+  Developer Dashboard, and Spotify rejects `com.example.*` as a placeholder —
+  so the applicationId had to become a real ID. The internal namespace is
+  cosmetic and wasn't worth the churn of moving `MainActivity.kt`. If you
+  change the `applicationId`, you must re-register the new package (with the
+  debug keystore SHA-1) in the Spotify Dashboard or auth breaks with
+  `AUTHENTICATION_SERVICE_UNAVAILABLE`.
+- **The `:spotify-app-remote` Gradle module is committed by hand** under
+  `android/spotify-app-remote/` (the `.aar` plus a Groovy `build.gradle`), and
+  wired in via `include(":spotify-app-remote")` in `settings.gradle.kts` plus
+  `manifestPlaceholders` in `app/build.gradle.kts`. The `spotify_sdk` plugin's
+  own `dart run spotify_sdk:android_setup` script only knows how to edit Groovy
+  `.gradle` files and silently does nothing on this Kotlin-DSL (`.kts`) project
+  — so the module is maintained manually. If `spotify_sdk` is upgraded, re-check
+  whether a newer `.aar` needs downloading (its filename is version-pinned in
+  that module's `build.gradle`).
+- The Spotify auth library declares its own `RedirectUriReceiverActivity` in
+  its manifest via the `redirectSchemeName`/`redirectHostName` placeholders — do
+  **not** also declare that activity in this app's `AndroidManifest.xml` (it
+  was removed for exactly this reason).
