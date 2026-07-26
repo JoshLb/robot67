@@ -542,13 +542,20 @@ class _Home67State extends State<Home67> {
   Future<String> _runTool(String name, Map<String, dynamic> args) async {
     switch (name) {
       case 'play_music':
+        final query = args['query'] as String?;
+        if (query == null) {
+          return "I didn't catch what to play.";
+        }
         final result = await _spotify.play(
-          query: args['query'] as String,
+          query: query,
           type: (args['type'] as String?) ?? 'track',
         );
         return spotifyConfirmation('play', result);
       case 'control_playback':
-        final action = args['action'] as String;
+        final action = args['action'] as String?;
+        if (action == null) {
+          return "I'm not sure what you want me to do with the music.";
+        }
         final result = await _controlResultFor(action);
         return spotifyConfirmation(action, result);
       default:

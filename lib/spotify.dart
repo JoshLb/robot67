@@ -118,6 +118,10 @@ class _SearchMatch {
   final String? artistName;
 }
 
+/// Signals that a search failed specifically because the access token had
+/// expired (HTTP 401), as distinct from a genuine "no results" outcome.
+class _TokenExpiredException implements Exception {}
+
 class SpotifyController {
   SpotifyController({required SpotifyRemote remote, http.Client? httpClient})
       : _remote = remote,
@@ -137,7 +141,22 @@ class SpotifyController {
       if (token == null) {
         return const SpotifyActionResult(success: false, failureReason: 'not_connected');
       }
-      final match = await _search(token: token, query: query, type: type);
+      _SearchMatch? match;
+      try {
+        match = await _search(token: token, query: query, type: type);
+      } on _TokenExpiredException {
+        // The cached token expired (Spotify tokens last ~1hr, and this app
+        // runs all day). Force a reconnect and retry exactly once.
+        final freshToken = await _reconnect();
+        if (freshToken == null) {
+          return const SpotifyActionResult(success: false, failureReason: 'not_connected');
+        }
+        try {
+          match = await _search(token: freshToken, query: query, type: type);
+        } on _TokenExpiredException {
+          return const SpotifyActionResult(success: false, failureReason: 'not_found');
+        }
+      }
       if (match == null) {
         return const SpotifyActionResult(success: false, failureReason: 'not_found');
       }
@@ -168,7 +187,6 @@ class SpotifyController {
       await action();
       return const SpotifyActionResult(success: true);
     } on PlatformException {
-      _connected = false;
       return const SpotifyActionResult(success: false, failureReason: 'nothing_playing');
     } catch (_) {
       return const SpotifyActionResult(success: false, failureReason: 'network');
@@ -189,6 +207,15 @@ class SpotifyController {
     }
   }
 
+  /// Resets cached connection state and re-establishes it, so a fresh
+  /// access token is obtained. Used when a search comes back 401 because
+  /// the previously cached token has expired.
+  Future<String?> _reconnect() {
+    _token = null;
+    _connected = false;
+    return _ensureConnected();
+  }
+
   Future<_SearchMatch?> _search({
     required String token,
     required String query,
@@ -202,6 +229,7 @@ class SpotifyController {
       }),
       headers: {'Authorization': 'Bearer $token'},
     );
+    if (res.statusCode == 401) throw _TokenExpiredException();
     if (res.statusCode != 200) return null;
 
     final body = jsonDecode(res.body) as Map<String, dynamic>;

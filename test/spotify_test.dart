@@ -14,7 +14,7 @@ class _FakeRemote implements SpotifyRemote {
 
   final String token;
   final bool connectSucceeds;
-  final bool throwOnAction;
+  bool throwOnAction;
 
   int getAccessTokenCalls = 0;
   int connectCalls = 0;
@@ -62,6 +62,19 @@ class _FakeRemote implements SpotifyRemote {
 
 http.Client _mockSearch(Map<String, dynamic> responseBody, {int status = 200}) {
   return MockClient((request) async => http.Response(jsonEncode(responseBody), status));
+}
+
+/// Returns 401 on the first call and 200 with [responseBody] on every call
+/// after that — used to exercise the expired-token reconnect-and-retry path.
+http.Client _mockSearchExpiredThenOk(Map<String, dynamic> responseBody) {
+  var callCount = 0;
+  return MockClient((request) async {
+    callCount++;
+    if (callCount == 1) {
+      return http.Response('{}', 401);
+    }
+    return http.Response(jsonEncode(responseBody), 200);
+  });
 }
 
 void main() {
@@ -192,6 +205,36 @@ void main() {
       expect(remote.getAccessTokenCalls, 1);
       expect(remote.connectCalls, 1);
     });
+
+    test('reconnects and retries once when the token has expired (401)', () async {
+      final remote = _FakeRemote();
+      final mockClient = _mockSearchExpiredThenOk({
+        'tracks': {
+          'items': [
+            {
+              'name': 'Shake It Off',
+              'uri': 'spotify:track:clean',
+              'explicit': false,
+              'artists': [
+                {'name': 'Taylor Swift'},
+              ],
+            },
+          ],
+        },
+      });
+      final controller = SpotifyController(remote: remote, httpClient: mockClient);
+
+      final result = await controller.play(query: 'Taylor Swift');
+
+      expect(result.success, isTrue);
+      expect(result.trackName, 'Shake It Off');
+      expect(result.artistName, 'Taylor Swift');
+      expect(remote.lastPlayedUri, 'spotify:track:clean');
+      // The initial connect happens once, then the 401 forces exactly one
+      // reconnect (a second getAccessToken/connect pair) before the retry.
+      expect(remote.getAccessTokenCalls, 2);
+      expect(remote.connectCalls, 2);
+    });
   });
 
   group('SpotifyController control actions', () {
@@ -233,6 +276,25 @@ void main() {
 
       expect(result.success, isFalse);
       expect(result.failureReason, 'nothing_playing');
+    });
+
+    test('nothing_playing does not drop the connection for the next action', () async {
+      final remote = _FakeRemote(throwOnAction: true);
+      final controller = SpotifyController(remote: remote, httpClient: _mockSearch({}));
+
+      final failed = await controller.pause();
+      expect(failed.failureReason, 'nothing_playing');
+      expect(remote.getAccessTokenCalls, 1);
+      expect(remote.connectCalls, 1);
+
+      remote.throwOnAction = false;
+      final result = await controller.resume();
+
+      expect(result.success, isTrue);
+      // The connection established for the first (failed) action should
+      // still be considered valid — no extra getAccessToken/connect calls.
+      expect(remote.getAccessTokenCalls, 1);
+      expect(remote.connectCalls, 1);
     });
 
     test('reports not_connected when the remote fails to connect', () async {
