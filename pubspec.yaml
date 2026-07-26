@@ -17,6 +17,7 @@ dependencies:
   record: ^7.1.1
   flutter_onnxruntime: ^1.8.2
   shared_preferences: ^2.5.5
+  spotify_sdk: ^3.0.2
 
 dev_dependencies:
   flutter_test:
