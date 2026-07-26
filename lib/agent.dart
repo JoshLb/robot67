@@ -5,10 +5,46 @@ import 'package:http/http.dart' as http;
 
 typedef ChatMessage = ({String role, String content});
 
+// ── Tool-calling types ────────────────────────────────────────────────────────
+
+/// A provider-agnostic tool definition. `parameters` is a JSON Schema object
+/// (lowercase `type` values, e.g. `'object'`/`'string'`) — each LlmClient
+/// translates it into its own wire format.
+class ToolDef {
+  const ToolDef({
+    required this.name,
+    required this.description,
+    required this.parameters,
+  });
+
+  final String name;
+  final String description;
+  final Map<String, dynamic> parameters;
+}
+
+/// What an LlmClient hands back for one turn: either plain text to speak, or
+/// a request to invoke one of the tools passed to `ask`.
+sealed class AgentReply {}
+
+class TextReply extends AgentReply {
+  TextReply(this.text);
+  final String text;
+}
+
+class ToolCallReply extends AgentReply {
+  ToolCallReply(this.name, this.args);
+  final String name;
+  final Map<String, dynamic> args;
+}
+
 // ── LlmClient — the model-call seam ───────────────────────────────────────────
 
 abstract class LlmClient {
-  Future<String> ask(String systemPrompt, List<ChatMessage> history);
+  Future<AgentReply> ask(
+    String systemPrompt,
+    List<ChatMessage> history, {
+    List<ToolDef> tools = const [],
+  });
 }
 
 // ── ClaudeClient — today's Anthropic Messages API call ───────────────────────
@@ -25,7 +61,11 @@ class ClaudeClient implements LlmClient {
   final http.Client _http;
 
   @override
-  Future<String> ask(String systemPrompt, List<ChatMessage> history) async {
+  Future<AgentReply> ask(
+    String systemPrompt,
+    List<ChatMessage> history, {
+    List<ToolDef> tools = const [],
+  }) async {
     final res = await _http.post(
       Uri.parse('https://api.anthropic.com/v1/messages'),
       headers: {
@@ -47,7 +87,10 @@ class ClaudeClient implements LlmClient {
       throw Exception('Claude API ${res.statusCode}: ${res.body}');
     }
     final body = jsonDecode(res.body) as Map<String, dynamic>;
-    return (body['content'] as List).first['text'] as String;
+    final textBlock = (body['content'] as List)
+        .cast<Map<String, dynamic>>()
+        .firstWhere((b) => b['type'] == 'text');
+    return TextReply(textBlock['text'] as String);
   }
 }
 
@@ -65,7 +108,11 @@ class GeminiClient implements LlmClient {
   final http.Client _http;
 
   @override
-  Future<String> ask(String systemPrompt, List<ChatMessage> history) async {
+  Future<AgentReply> ask(
+    String systemPrompt,
+    List<ChatMessage> history, {
+    List<ToolDef> tools = const [],
+  }) async {
     final res = await _http.post(
       Uri.parse(
         'https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent',
@@ -96,8 +143,12 @@ class GeminiClient implements LlmClient {
       throw Exception('Gemini API ${res.statusCode}: ${res.body}');
     }
     final body = jsonDecode(res.body) as Map<String, dynamic>;
-    return (body['candidates'] as List).first['content']['parts'].first['text']
-        as String;
+    final parts =
+        (body['candidates'] as List).first['content']['parts'] as List;
+    final textPart = parts
+        .cast<Map<String, dynamic>>()
+        .firstWhere((p) => p['text'] != null);
+    return TextReply(textPart['text'] as String);
   }
 }
 
@@ -121,10 +172,15 @@ LlmClient buildLlmClient(
 // ── Agent67 — session-scoped conversation history over any LlmClient ─────────
 
 class Agent67 {
-  Agent67({required this.systemPrompt, required this.llm});
+  Agent67({
+    required this.systemPrompt,
+    required this.llm,
+    this.tools = const [],
+  });
 
   final String systemPrompt;
   LlmClient llm;
+  final List<ToolDef> tools;
 
   static const _maxHistoryMessages = 40; // ~20 turns
 
@@ -134,19 +190,25 @@ class Agent67 {
 
   void setLlm(LlmClient newLlm) => llm = newLlm;
 
-  /// Runs one conversational turn. On failure, the user turn is not recorded
-  /// — a dropped request must not leave a dangling unanswered message in
-  /// history to confuse the next turn's context.
-  Future<String> ask(String userText) async {
+  /// Sends one user turn to the model and returns its reply — text or a tool
+  /// call. Does not touch history; call [completeTurn] once the actual spoken
+  /// text for this turn is known (the reply's own text, or a templated
+  /// confirmation built after executing a tool call).
+  Future<AgentReply> requestReply(String userText) {
     final turnHistory = [..._history, (role: 'user', content: userText)];
-    final reply = await llm.ask(systemPrompt, turnHistory);
+    return llm.ask(systemPrompt, turnHistory, tools: tools);
+  }
 
+  /// Records one turn in history: the user's message and whatever text was
+  /// actually spoken back. A turn that never completes (requestReply threw,
+  /// or the caller's tool execution threw) must not leave a dangling
+  /// unanswered message in history to confuse the next turn's context.
+  void completeTurn(String userText, String spokenText) {
     _history
       ..add((role: 'user', content: userText))
-      ..add((role: 'assistant', content: reply));
+      ..add((role: 'assistant', content: spokenText));
     if (_history.length > _maxHistoryMessages) {
       _history.removeRange(0, _history.length - _maxHistoryMessages);
     }
-    return reply;
   }
 }

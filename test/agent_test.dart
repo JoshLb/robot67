@@ -8,18 +8,28 @@ class _FakeLlm implements LlmClient {
   _FakeLlm(this.replies);
   final List<String> replies;
   final List<List<ChatMessage>> calls = [];
+  final List<List<ToolDef>> toolsSeen = [];
   int _i = 0;
 
   @override
-  Future<String> ask(String systemPrompt, List<ChatMessage> history) async {
+  Future<AgentReply> ask(
+    String systemPrompt,
+    List<ChatMessage> history, {
+    List<ToolDef> tools = const [],
+  }) async {
     calls.add(history);
-    return replies[_i++];
+    toolsSeen.add(tools);
+    return TextReply(replies[_i++]);
   }
 }
 
 class _FailingLlm implements LlmClient {
   @override
-  Future<String> ask(String systemPrompt, List<ChatMessage> history) async {
+  Future<AgentReply> ask(
+    String systemPrompt,
+    List<ChatMessage> history, {
+    List<ToolDef> tools = const [],
+  }) async {
     throw Exception('network down');
   }
 }
@@ -30,24 +40,32 @@ void main() {
       final llm = _FakeLlm(['hi there']);
       final agent = Agent67(systemPrompt: 'sys', llm: llm);
 
-      final reply = await agent.ask('hello');
+      final reply = await agent.requestReply('hello');
 
-      expect(reply, 'hi there');
+      expect(reply, isA<TextReply>());
+      expect((reply as TextReply).text, 'hi there');
       expect(llm.calls.single, [(role: 'user', content: 'hello')]);
     });
 
-    test('history grows by two messages per successful turn', () async {
-      final llm = _FakeLlm(['a', 'b']);
+    test('requestReply does not record history on its own', () async {
+      final llm = _FakeLlm(['hi there']);
       final agent = Agent67(systemPrompt: 'sys', llm: llm);
 
-      await agent.ask('first');
-      await agent.ask('second');
+      await agent.requestReply('hello');
+
+      expect(agent.history, isEmpty);
+    });
+
+    test('completeTurn records the user turn and the spoken text', () async {
+      final llm = _FakeLlm(['hi there']);
+      final agent = Agent67(systemPrompt: 'sys', llm: llm);
+
+      final reply = await agent.requestReply('hello') as TextReply;
+      agent.completeTurn('hello', reply.text);
 
       expect(agent.history, [
-        (role: 'user', content: 'first'),
-        (role: 'assistant', content: 'a'),
-        (role: 'user', content: 'second'),
-        (role: 'assistant', content: 'b'),
+        (role: 'user', content: 'hello'),
+        (role: 'assistant', content: 'hi there'),
       ]);
     });
 
@@ -55,8 +73,9 @@ void main() {
       final llm = _FakeLlm(['a', 'b']);
       final agent = Agent67(systemPrompt: 'sys', llm: llm);
 
-      await agent.ask('first');
-      await agent.ask('second');
+      final first = await agent.requestReply('first') as TextReply;
+      agent.completeTurn('first', first.text);
+      await agent.requestReply('second');
 
       expect(llm.calls[1], [
         (role: 'user', content: 'first'),
@@ -71,7 +90,8 @@ void main() {
       final agent = Agent67(systemPrompt: 'sys', llm: llm);
 
       for (var i = 0; i < 25; i++) {
-        await agent.ask('turn$i');
+        final reply = await agent.requestReply('turn$i') as TextReply;
+        agent.completeTurn('turn$i', reply.text);
       }
 
       expect(agent.history.length, 40);
@@ -79,10 +99,10 @@ void main() {
       expect(agent.history.first, (role: 'user', content: 'turn5'));
     });
 
-    test('a failed call does not record the user turn', () async {
+    test('a failed requestReply does not record anything', () async {
       final agent = Agent67(systemPrompt: 'sys', llm: _FailingLlm());
 
-      await expectLater(() => agent.ask('hello'), throwsException);
+      await expectLater(() => agent.requestReply('hello'), throwsException);
 
       expect(agent.history, isEmpty);
     });
@@ -90,11 +110,13 @@ void main() {
     test('setLlm swaps the backend without clearing history', () async {
       final first = _FakeLlm(['a']);
       final agent = Agent67(systemPrompt: 'sys', llm: first);
-      await agent.ask('hello');
+      final r1 = await agent.requestReply('hello') as TextReply;
+      agent.completeTurn('hello', r1.text);
 
       final second = _FakeLlm(['b']);
       agent.setLlm(second);
-      await agent.ask('again');
+      final r2 = await agent.requestReply('again') as TextReply;
+      agent.completeTurn('again', r2.text);
 
       expect(agent.history, [
         (role: 'user', content: 'hello'),
@@ -103,6 +125,16 @@ void main() {
         (role: 'assistant', content: 'b'),
       ]);
       expect(second.calls.single.length, 3); // full history sent to the new backend
+    });
+
+    test('passes its configured tools through to the LLM on every request', () async {
+      const tool = ToolDef(name: 't', description: 'd', parameters: {'type': 'object'});
+      final llm = _FakeLlm(['hi']);
+      final agent = Agent67(systemPrompt: 'sys', llm: llm, tools: const [tool]);
+
+      await agent.requestReply('hello');
+
+      expect(llm.toolsSeen.single, [tool]);
     });
   });
 
@@ -126,13 +158,15 @@ void main() {
         (role: 'user', content: 'hi'),
       ]);
 
-      expect(reply, 'hello kid');
+      expect(reply, isA<TextReply>());
+      expect((reply as TextReply).text, 'hello kid');
       expect(captured.headers['x-api-key'], 'test-key');
       final body = jsonDecode(captured.body) as Map<String, dynamic>;
       expect(body['system'], 'sys prompt');
       expect(body['messages'], [
         {'role': 'user', 'content': 'hi'},
       ]);
+      expect(body.containsKey('tools'), isFalse);
     });
 
     test('throws on a non-200 response', () async {
@@ -174,7 +208,8 @@ void main() {
         (role: 'assistant', content: 'hello'),
       ]);
 
-      expect(reply, 'hello kid');
+      expect(reply, isA<TextReply>());
+      expect((reply as TextReply).text, 'hello kid');
       expect(captured.headers['x-goog-api-key'], 'test-key');
       final body = jsonDecode(captured.body) as Map<String, dynamic>;
       expect(body['systemInstruction'], {
@@ -196,6 +231,7 @@ void main() {
           ],
         },
       ]);
+      expect(body.containsKey('tools'), isFalse);
     });
 
     test('throws on a non-200 response', () async {
