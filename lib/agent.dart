@@ -80,6 +80,7 @@ class ClaudeClient implements LlmClient {
         'messages': history
             .map((m) => {'role': m.role, 'content': m.content})
             .toList(),
+        if (tools.isNotEmpty) 'tools': _toolsJson(tools),
       }),
     );
 
@@ -87,11 +88,26 @@ class ClaudeClient implements LlmClient {
       throw Exception('Claude API ${res.statusCode}: ${res.body}');
     }
     final body = jsonDecode(res.body) as Map<String, dynamic>;
-    final textBlock = (body['content'] as List)
-        .cast<Map<String, dynamic>>()
-        .firstWhere((b) => b['type'] == 'text');
+    final content = (body['content'] as List).cast<Map<String, dynamic>>();
+    for (final block in content) {
+      if (block['type'] == 'tool_use') {
+        return ToolCallReply(
+          block['name'] as String,
+          (block['input'] as Map).cast<String, dynamic>(),
+        );
+      }
+    }
+    final textBlock = content.firstWhere((b) => b['type'] == 'text');
     return TextReply(textBlock['text'] as String);
   }
+
+  List<Map<String, dynamic>> _toolsJson(List<ToolDef> tools) => tools
+      .map((t) => {
+            'name': t.name,
+            'description': t.description,
+            'input_schema': t.parameters,
+          })
+      .toList();
 }
 
 // ── GeminiClient — Google AI (Gemini) generateContent call ───────────────────

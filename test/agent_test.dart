@@ -178,6 +178,74 @@ void main() {
         throwsException,
       );
     });
+
+    test('includes tools in the request when tools are supplied', () async {
+      late http.Request captured;
+      final mock = MockClient((request) async {
+        captured = request as http.Request;
+        return http.Response(
+          jsonEncode({
+            'content': [
+              {'type': 'text', 'text': 'ok'},
+            ],
+          }),
+          200,
+        );
+      });
+      final client = ClaudeClient(apiKey: 'test-key', httpClient: mock);
+      const tool = ToolDef(
+        name: 'play_music',
+        description: 'Play music',
+        parameters: {
+          'type': 'object',
+          'properties': {
+            'query': {'type': 'string'},
+          },
+          'required': ['query'],
+        },
+      );
+
+      await client.ask('sys', [(role: 'user', content: 'hi')], tools: const [tool]);
+
+      final body = jsonDecode(captured.body) as Map<String, dynamic>;
+      expect(body['tools'], [
+        {
+          'name': 'play_music',
+          'description': 'Play music',
+          'input_schema': {
+            'type': 'object',
+            'properties': {
+              'query': {'type': 'string'},
+            },
+            'required': ['query'],
+          },
+        },
+      ]);
+    });
+
+    test('returns a ToolCallReply when Claude responds with a tool_use block', () async {
+      final mock = MockClient((request) async => http.Response(
+            jsonEncode({
+              'content': [
+                {
+                  'type': 'tool_use',
+                  'id': 'toolu_1',
+                  'name': 'play_music',
+                  'input': {'query': 'Taylor Swift', 'type': 'track'},
+                },
+              ],
+            }),
+            200,
+          ));
+      final client = ClaudeClient(apiKey: 'test-key', httpClient: mock);
+
+      final reply = await client.ask('sys', [(role: 'user', content: 'play Taylor Swift')]);
+
+      expect(reply, isA<ToolCallReply>());
+      final tc = reply as ToolCallReply;
+      expect(tc.name, 'play_music');
+      expect(tc.args, {'query': 'Taylor Swift', 'type': 'track'});
+    });
   });
 
   group('GeminiClient', () {
