@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:speech_to_text/speech_to_text.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'agent.dart';
+import 'spotify.dart';
 import 'face.dart';
 import 'speech.dart';
 import 'stt_turn.dart';
@@ -12,6 +13,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 const String _apiKey = String.fromEnvironment('CLAUDE_API_KEY');
 const String _geminiApiKey = String.fromEnvironment('GEMINI_API_KEY');
 const String _llmProviderPrefKey = 'llm_provider';
+const String _spotifyClientId = String.fromEnvironment('SPOTIFY_CLIENT_ID');
+const String _spotifyRedirectUrl = String.fromEnvironment('SPOTIFY_REDIRECT_URL');
 
 // How long to wait for silence before treating speech as final. On Android,
 // speech_to_text's pauseFor doubles as the "no speech detected yet" timeout
@@ -74,6 +77,33 @@ WHAT YOU NEVER DO:
 You are honest about being an AI, in a way a kid can understand.
 ''';
 
+String spotifyConfirmation(String action, SpotifyActionResult result) {
+  if (!result.success) {
+    switch (result.failureReason) {
+      case 'not_found':
+        return "I couldn't find that on Spotify.";
+      case 'nothing_playing':
+        return "There's no music playing right now.";
+      default: // not_connected, no_premium, network
+        return "Spotify isn't hooked up right now.";
+    }
+  }
+  switch (action) {
+    case 'play':
+      return result.artistName != null
+          ? 'Playing ${result.trackName} by ${result.artistName}!'
+          : 'Playing ${result.trackName}!';
+    case 'pause':
+      return 'Pausing the music!';
+    case 'resume':
+      return 'Here we go again!';
+    case 'skip':
+      return 'Skipping to the next song!';
+    default:
+      return 'Done!';
+  }
+}
+
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await SystemChrome.setPreferredOrientations([
@@ -117,6 +147,7 @@ class _Home67State extends State<Home67> {
   bool _resultSent = false;
   bool _wakeWordAvailable = false;
   late final Agent67 _agent;
+  late final SpotifyController _spotify;
   late final WakeWordDetector _wakeWord;
   LlmProvider _llmProvider = LlmProvider.gemini;
   final SttTurnAccumulator _sttTurn = SttTurnAccumulator();
@@ -137,9 +168,16 @@ class _Home67State extends State<Home67> {
   @override
   void initState() {
     super.initState();
+    _spotify = SpotifyController(
+      remote: SdkSpotifyRemote(
+        clientId: _spotifyClientId,
+        redirectUrl: _spotifyRedirectUrl,
+      ),
+    );
     _agent = Agent67(
       systemPrompt: _spine,
       llm: buildLlmClient(_llmProvider, claudeKey: _apiKey, geminiKey: _geminiApiKey),
+      tools: spotifyTools,
     );
     _wakeWord = WakeWordDetector(onDetected: _onMicTap);
     _initStt();
@@ -474,22 +512,62 @@ class _Home67State extends State<Home67> {
       _agentStopwatch
         ..reset()
         ..start();
-      final reply = await _agent.ask(text);
+      final reply = await _agent.requestReply(text);
       _agentStopwatch.stop();
       _agentMs = _agentStopwatch.elapsedMilliseconds;
+
+      final String spokenText;
+      if (reply is ToolCallReply) {
+        spokenText = await _runTool(reply.name, reply.args);
+      } else {
+        spokenText = (reply as TextReply).text;
+      }
 
       if (!mounted) return;
       await _applyVoiceSettings();
       setState(() {
-        _response = reply;
+        _response = spokenText;
         _state = AppState.speaking;
       });
+      _agent.completeTurn(text, spokenText);
       _ttsStopwatch
         ..reset()
         ..start();
-      await _tts.speak(prepareForSpeech(reply));
+      await _tts.speak(prepareForSpeech(spokenText));
     } catch (e) {
       _setError('Connection error — check internet.');
+    }
+  }
+
+  Future<String> _runTool(String name, Map<String, dynamic> args) async {
+    switch (name) {
+      case 'play_music':
+        final result = await _spotify.play(
+          query: args['query'] as String,
+          type: (args['type'] as String?) ?? 'track',
+        );
+        return spotifyConfirmation('play', result);
+      case 'control_playback':
+        final action = args['action'] as String;
+        final result = await _controlResultFor(action);
+        return spotifyConfirmation(action, result);
+      default:
+        return "I'm not sure how to do that.";
+    }
+  }
+
+  Future<SpotifyActionResult> _controlResultFor(String action) {
+    switch (action) {
+      case 'pause':
+        return _spotify.pause();
+      case 'resume':
+        return _spotify.resume();
+      case 'skip':
+        return _spotify.skip();
+      default:
+        return Future.value(
+          const SpotifyActionResult(success: false, failureReason: 'network'),
+        );
     }
   }
 
