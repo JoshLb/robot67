@@ -243,6 +243,92 @@ void main() {
         throwsException,
       );
     });
+
+    test('includes functionDeclarations in the request when tools are supplied', () async {
+      late http.Request captured;
+      final mock = MockClient((request) async {
+        captured = request as http.Request;
+        return http.Response(
+          jsonEncode({
+            'candidates': [
+              {
+                'content': {
+                  'parts': [
+                    {'text': 'ok'},
+                  ],
+                  'role': 'model',
+                },
+              },
+            ],
+          }),
+          200,
+        );
+      });
+      final client = GeminiClient(apiKey: 'test-key', httpClient: mock);
+      const tool = ToolDef(
+        name: 'play_music',
+        description: 'Play music',
+        parameters: {
+          'type': 'object',
+          'properties': {
+            'query': {'type': 'string'},
+          },
+          'required': ['query'],
+        },
+      );
+
+      await client.ask('sys', [(role: 'user', content: 'hi')], tools: const [tool]);
+
+      final body = jsonDecode(captured.body) as Map<String, dynamic>;
+      expect(body['tools'], [
+        {
+          'functionDeclarations': [
+            {
+              'name': 'play_music',
+              'description': 'Play music',
+              'parameters': {
+                'type': 'object',
+                'properties': {
+                  'query': {'type': 'string'},
+                },
+                'required': ['query'],
+              },
+            },
+          ],
+        },
+      ]);
+    });
+
+    test('returns a ToolCallReply when Gemini responds with a functionCall part', () async {
+      final mock = MockClient((request) async => http.Response(
+            jsonEncode({
+              'candidates': [
+                {
+                  'content': {
+                    'parts': [
+                      {
+                        'functionCall': {
+                          'name': 'play_music',
+                          'args': {'query': 'Taylor Swift', 'type': 'track'},
+                        },
+                      },
+                    ],
+                    'role': 'model',
+                  },
+                },
+              ],
+            }),
+            200,
+          ));
+      final client = GeminiClient(apiKey: 'test-key', httpClient: mock);
+
+      final reply = await client.ask('sys', [(role: 'user', content: 'play Taylor Swift')]);
+
+      expect(reply, isA<ToolCallReply>());
+      final tc = reply as ToolCallReply;
+      expect(tc.name, 'play_music');
+      expect(tc.args, {'query': 'Taylor Swift', 'type': 'track'});
+    });
   });
 
   group('buildLlmClient', () {

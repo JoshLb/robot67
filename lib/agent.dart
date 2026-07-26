@@ -136,6 +136,10 @@ class GeminiClient implements LlmClient {
                 })
             .toList(),
         'generationConfig': {'maxOutputTokens': 120},
+        if (tools.isNotEmpty)
+          'tools': [
+            {'functionDeclarations': _functionDeclarations(tools)},
+          ],
       }),
     );
 
@@ -143,13 +147,28 @@ class GeminiClient implements LlmClient {
       throw Exception('Gemini API ${res.statusCode}: ${res.body}');
     }
     final body = jsonDecode(res.body) as Map<String, dynamic>;
-    final parts =
-        (body['candidates'] as List).first['content']['parts'] as List;
-    final textPart = parts
-        .cast<Map<String, dynamic>>()
-        .firstWhere((p) => p['text'] != null);
+    final parts = ((body['candidates'] as List).first['content']['parts'] as List)
+        .cast<Map<String, dynamic>>();
+    for (final part in parts) {
+      if (part['functionCall'] != null) {
+        final fc = part['functionCall'] as Map<String, dynamic>;
+        return ToolCallReply(
+          fc['name'] as String,
+          (fc['args'] as Map).cast<String, dynamic>(),
+        );
+      }
+    }
+    final textPart = parts.firstWhere((p) => p['text'] != null);
     return TextReply(textPart['text'] as String);
   }
+
+  List<Map<String, dynamic>> _functionDeclarations(List<ToolDef> tools) => tools
+      .map((t) => {
+            'name': t.name,
+            'description': t.description,
+            'parameters': t.parameters,
+          })
+      .toList();
 }
 
 // ── LlmProvider — which backend Agent67 is currently using ───────────────────
