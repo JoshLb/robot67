@@ -195,6 +195,14 @@ the full voice-loop-to-Spotify round trip end to end.
   `spotify_sdk` plugin's setup docs.
 - Add the `spotify_sdk` package to `pubspec.yaml` and run its Android setup
   script to pull in the `spotify-app-remote-*.aar`.
+- **Enable "Block explicit content" on the logged-in Spotify account.** The
+  explicit-content filter in `SpotifyController` only inspects the `explicit`
+  flag on track objects — Spotify's playlist and artist objects don't carry
+  that flag at all, so a `play_music` request resolved as `type: playlist` or
+  `type: artist` bypasses the app-level filter entirely and defers fully to
+  Spotify's own content controls. For this to be safe for kids, the account's
+  own explicit-content block (Spotify app → Settings → Content restrictions)
+  must be turned on — the code cannot substitute for it on those two paths.
 
 ## Out of scope (deliberately, per YAGNI)
 
