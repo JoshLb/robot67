@@ -9,6 +9,8 @@ import 'speech.dart';
 import 'stt_turn.dart';
 import 'wake_word.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'voice_options.dart';
+import 'voice_settings.dart';
 
 const String _apiKey = String.fromEnvironment('CLAUDE_API_KEY');
 const String _geminiApiKey = String.fromEnvironment('GEMINI_API_KEY');
@@ -160,10 +162,13 @@ class _Home67State extends State<Home67> {
   int _agentMs = 0;
 
   // Voice settings
-  List<Map<String, String>> _voices = [];
-  String? _selectedVoice;
+  List<VoiceOption> _voices = [];
+  VoiceOption? _selectedVoice;
   double _rate = 0.45;
   double _pitch = 1.1;
+  // A persisted selection is read before the voice list loads; it's matched to
+  // a real VoiceOption once _initTts has the list (name+locale must both match).
+  ({String name, String locale})? _savedVoice;
 
   @override
   void initState() {
@@ -247,28 +252,50 @@ class _Home67State extends State<Home67> {
       );
     });
 
-    // Load available voices
+    // Restore persisted rate/pitch/voice before applying them.
+    await _loadVoiceSettings();
+    await _tts.setSpeechRate(_rate);
+    await _tts.setPitch(_pitch);
+
+    // Load available voices, keep English ones, classify local-vs-network.
     final raw = await _tts.getVoices;
     debugPrint('[TTS] getVoices raw: $raw');
     if (raw != null && mounted) {
-      final all = (raw as List)
-          .map((v) => (v as Map).map((k, val) => MapEntry(k.toString(), val.toString())))
+      final english = (raw as List)
+          .map((v) =>
+              (v as Map).map((k, val) => MapEntry(k.toString(), val.toString())))
           .where((v) {
             final locale = (v['locale'] ?? v['language'] ?? '').toLowerCase();
             return locale.startsWith('en');
           })
-          .toList()
-        ..sort((a, b) => (a['name'] ?? '').compareTo(b['name'] ?? ''));
-      debugPrint('[TTS] voices loaded: ${all.length}');
-      setState(() => _voices = all);
+          .toList();
+      final classified = classifyVoices(english);
+      debugPrint('[TTS] voices loaded: ${classified.length}');
+
+      // Re-attach a persisted selection now that we have real VoiceOptions.
+      VoiceOption? restored;
+      final saved = _savedVoice;
+      if (saved != null) {
+        for (final v in classified) {
+          if (v.name == saved.name && v.locale == saved.locale) {
+            restored = v;
+            break;
+          }
+        }
+      }
+      setState(() {
+        _voices = classified;
+        _selectedVoice = restored ?? _selectedVoice;
+      });
     }
   }
 
   Future<void> _applyVoiceSettings() async {
     await _tts.setSpeechRate(_rate);
     await _tts.setPitch(_pitch);
-    if (_selectedVoice != null) {
-      await _tts.setVoice({'name': _selectedVoice!, 'locale': 'en-US'});
+    final voice = _selectedVoice;
+    if (voice != null) {
+      await _tts.setVoice({'name': voice.name, 'locale': voice.locale});
     }
   }
 
@@ -287,6 +314,29 @@ class _Home67State extends State<Home67> {
         _llmProvider = provider;
         _agent.setLlm(buildLlmClient(provider, claudeKey: _apiKey, geminiKey: _geminiApiKey));
       });
+    }
+  }
+
+  Future<void> _loadVoiceSettings() async {
+    final prefs = await SharedPreferences.getInstance();
+    final rate = prefs.getDouble(kRatePrefKey);
+    final pitch = prefs.getDouble(kPitchPrefKey);
+    final voice = decodeVoice(prefs.getString(kVoicePrefKey));
+    if (!mounted) return;
+    setState(() {
+      if (rate != null) _rate = rate;
+      if (pitch != null) _pitch = pitch;
+      _savedVoice = voice;
+    });
+  }
+
+  Future<void> _saveVoiceSettings() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setDouble(kRatePrefKey, _rate);
+    await prefs.setDouble(kPitchPrefKey, _pitch);
+    final voice = _selectedVoice;
+    if (voice != null) {
+      await prefs.setString(kVoicePrefKey, encodeVoice(voice.name, voice.locale));
     }
   }
 
@@ -383,6 +433,7 @@ class _Home67State extends State<Home67> {
                     onChanged: (v) {
                       setSheet(() => _rate = v);
                       setState(() => _rate = v);
+                      _saveVoiceSettings();
                     },
                   ),
                   const SizedBox(height: 8),
@@ -398,6 +449,7 @@ class _Home67State extends State<Home67> {
                     onChanged: (v) {
                       setSheet(() => _pitch = v);
                       setState(() => _pitch = v);
+                      _saveVoiceSettings();
                     },
                   ),
                   const SizedBox(height: 16),
@@ -411,23 +463,30 @@ class _Home67State extends State<Home67> {
                             itemCount: _voices.length,
                             itemBuilder: (_, i) {
                               final v = _voices[i];
-                              final name = v['name'] ?? '';
-                              final selected = _selectedVoice == name;
+                              final selected = _selectedVoice != null &&
+                                  _selectedVoice!.name == v.name &&
+                                  _selectedVoice!.locale == v.locale;
                               return ListTile(
                                 dense: true,
                                 title: Text(
-                                  name,
+                                  v.isNetwork ? '${v.name}  (online)' : v.name,
                                   style: TextStyle(
-                                    color: selected ? Colors.white : Colors.white54,
+                                    color: selected
+                                        ? Colors.white
+                                        : (v.isNetwork
+                                            ? Colors.white38
+                                            : Colors.white54),
                                     fontSize: 13,
                                   ),
                                 ),
                                 trailing: selected
-                                    ? const Icon(Icons.check, color: Colors.white, size: 16)
+                                    ? const Icon(Icons.check,
+                                        color: Colors.white, size: 16)
                                     : null,
                                 onTap: () {
-                                  setSheet(() => _selectedVoice = name);
-                                  setState(() => _selectedVoice = name);
+                                  setSheet(() => _selectedVoice = v);
+                                  setState(() => _selectedVoice = v);
+                                  _saveVoiceSettings();
                                 },
                               );
                             },
