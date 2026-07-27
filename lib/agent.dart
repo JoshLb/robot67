@@ -142,6 +142,77 @@ class ClaudeClient extends LlmClient {
             'input_schema': t.parameters,
           })
       .toList();
+
+  @override
+  Stream<AgentEvent> askStream(
+    String systemPrompt,
+    List<ChatMessage> history, {
+    List<ToolDef> tools = const [],
+  }) async* {
+    final request =
+        http.Request('POST', Uri.parse('https://api.anthropic.com/v1/messages'))
+          ..headers.addAll({
+            'Content-Type': 'application/json',
+            'x-api-key': apiKey,
+            'anthropic-version': '2023-06-01',
+          })
+          ..body = jsonEncode({
+            'model': model,
+            'max_tokens': 120,
+            'stream': true,
+            'system': systemPrompt,
+            'messages': history
+                .map((m) => {'role': m.role, 'content': m.content})
+                .toList(),
+            if (tools.isNotEmpty) 'tools': _toolsJson(tools),
+          });
+
+    final res = await _http.send(request);
+    if (res.statusCode != 200) {
+      final body = await res.stream.bytesToString();
+      throw Exception('Claude API ${res.statusCode}: $body');
+    }
+
+    String? toolName;
+    final toolJson = StringBuffer();
+    var inToolBlock = false;
+
+    await for (final line
+        in res.stream.transform(utf8.decoder).transform(const LineSplitter())) {
+      if (!line.startsWith('data:')) continue;
+      final data = line.substring(5).trim();
+      if (data.isEmpty) continue;
+      final evt = jsonDecode(data) as Map<String, dynamic>;
+      switch (evt['type']) {
+        case 'content_block_start':
+          final block = evt['content_block'] as Map<String, dynamic>;
+          if (block['type'] == 'tool_use') {
+            inToolBlock = true;
+            toolName = block['name'] as String;
+            toolJson.clear();
+          }
+          break;
+        case 'content_block_delta':
+          final delta = evt['delta'] as Map<String, dynamic>;
+          if (delta['type'] == 'text_delta') {
+            yield TextDelta(delta['text'] as String);
+          } else if (delta['type'] == 'input_json_delta') {
+            toolJson.write(delta['partial_json'] as String);
+          }
+          break;
+        case 'content_block_stop':
+          if (inToolBlock && toolName != null) {
+            final argsStr = toolJson.toString();
+            final args = argsStr.isEmpty
+                ? <String, dynamic>{}
+                : (jsonDecode(argsStr) as Map).cast<String, dynamic>();
+            yield ToolCallEvent(toolName, args);
+            inToolBlock = false;
+          }
+          break;
+      }
+    }
+  }
 }
 
 // ── GeminiClient — Google AI (Gemini) generateContent call ───────────────────

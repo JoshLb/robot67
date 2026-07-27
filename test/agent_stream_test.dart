@@ -1,4 +1,8 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:robot67/agent.dart';
 
 // A fake that only implements the non-streaming ask(); it inherits LlmClient's
@@ -30,6 +34,52 @@ void main() {
       final e = events.single as ToolCallEvent;
       expect(e.name, 'play_music');
       expect(e.args, {'query': 'jazz'});
+    });
+  });
+
+  group('ClaudeClient.askStream', () {
+    test('emits text deltas for a text reply', () async {
+      final sse = [
+        'data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}',
+        '',
+        'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hello"}}',
+        '',
+        'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" there."}}',
+        '',
+        'data: {"type":"content_block_stop","index":0}',
+        '',
+      ].join('\n');
+      final client = ClaudeClient(
+        apiKey: 'k',
+        httpClient: MockClient.streaming((req, body) async =>
+            http.StreamedResponse(Stream.value(utf8.encode(sse)), 200)),
+      );
+      final events = await client
+          .askStream('sys', [(role: 'user', content: 'hi')]).toList();
+      expect(events.whereType<TextDelta>().map((e) => e.text).toList(),
+          ['Hello', ' there.']);
+    });
+
+    test('emits a tool call event assembled from input_json deltas', () async {
+      final sse = [
+        'data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t1","name":"play_music","input":{}}}',
+        '',
+        'data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\\"query\\":"}}',
+        '',
+        'data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"\\"jazz\\"}"}}',
+        '',
+        'data: {"type":"content_block_stop","index":0}',
+        '',
+      ].join('\n');
+      final client = ClaudeClient(
+        apiKey: 'k',
+        httpClient: MockClient.streaming((req, body) async =>
+            http.StreamedResponse(Stream.value(utf8.encode(sse)), 200)),
+      );
+      final events = await client.askStream('sys', const []).toList();
+      final tool = events.whereType<ToolCallEvent>().single;
+      expect(tool.name, 'play_music');
+      expect(tool.args, {'query': 'jazz'});
     });
   });
 }
