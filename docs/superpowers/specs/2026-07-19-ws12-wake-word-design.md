@@ -41,6 +41,8 @@ Training the "Hey 67" classifier is openWakeWord's own Python training pipeline 
 
 All three model files must exist before an implementer subagent starts this workstream.
 
+> **Update (2026-07-27, WS18):** all three files are now bundled under `assets/wake_word/` and committed. Producing the trained classifier was substantially larger than "run their pipeline offline" implies — the upstream notebook needs nine fixes to run at all, the free-tier GPU is reclaimed mid-run, and the exported model is not self-contained (the weights land in a `.onnx.data` sidecar that passes validation on the training machine and fails on the phone). See **`docs/superpowers/plans/ws18-model-training-findings.md`** before attempting a retrain. The classifier currently loads and fires on device but its recall is poor (~4/10 in real use); that document explains why and what is being done about it.
+
 ---
 
 ## Architecture
