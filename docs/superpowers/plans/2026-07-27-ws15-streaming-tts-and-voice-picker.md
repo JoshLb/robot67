@@ -8,6 +8,32 @@
 
 **Tech Stack:** Flutter/Dart, `flutter_tts`, `http` (streamed requests + `package:http/testing.dart` `MockClient.streaming`), `shared_preferences`, Anthropic Messages API (SSE), Gemini `streamGenerateContent` (SSE).
 
+## ⏸ Execution status (paused 2026-07-27) — where we left off
+
+**Branch:** `ws15-streaming-tts-voice-picker`. **Full suite: 78/78 passing** at last commit.
+
+**Done (5 of 9 tasks), each committed + reviewed:**
+- ✅ Task 1 — `classifyVoices` + `VoiceOption` (`lib/voice_options.dart`) — commit `884afe0`
+- ✅ Task 2 — voice-settings persistence helpers (`lib/voice_settings.dart`) — commit `0bae5fd`
+- ✅ Task 3 — wire Part A into `lib/main.dart` (real-locale setVoice, local-first `(online)` picker, persistence) — commit `e1334f4`
+- ✅ Task 4 — `AgentEvent`/`TextDelta`/`ToolCallEvent` + default `askStream` on `LlmClient` — commit `5268601`
+- ✅ Task 5 — `ClaudeClient.askStream` SSE streaming — commit `41ca314`
+
+**Remaining (resume here):**
+- ⬜ Task 6 — `GeminiClient.askStream` SSE streaming (exact analogue of Task 5)
+- ⬜ Task 7 — `SentenceChunker` (`lib/sentence_chunker.dart`)
+- ⬜ Task 8 — `Agent67.requestReplyStream`
+- ⬜ Task 9 — wire streaming into `main.dart` `_sendToClaude` (the integration; no unit test, verify with `flutter analyze` + `flutter test` + manual on-device)
+
+**Deviation from plan (already applied, carry forward):** Task 4 also switched `ClaudeClient` and `GeminiClient` from `implements LlmClient` to `extends LlmClient` — required for compilation once `LlmClient` gained the concrete default `askStream`. Tasks 6+ rely on this (the `@override askStream` on `GeminiClient` needs it).
+
+**⚠ Working-directory note:** the main repo dir `C:\Users\joshu\projects\robot67` was checked out to a different branch (`ws18-wake-word-model`) by a concurrent session mid-execution. All WS15 work therefore lives on branch `ws15-streaming-tts-voice-picker`, worked via an isolated git worktree at `C:\Users\joshu\projects\robot67-ws15`. **To resume:** use that worktree (or `git worktree add <path> ws15-streaming-tts-voice-picker`), then continue from Task 6. Do NOT `git checkout ws15…` inside the shared main dir while another session may be using it.
+
+**Deferred / open items for the final whole-branch review:**
+- Task 3 Step 7 manual on-device voice-picker check (needs the physical Pixel + `dart_defines.env`).
+- Minor (Task 1): network-name heuristic uses `contains('network')` rather than a suffix-anchored check (plan-inherited); `VoiceOption` has no `==`/`hashCode` (Task 3 matches by name+locale fields, so currently N/A).
+- Task 9's queue/idle/barge-in behavior and `awaitSpeakCompletion` ordering need on-device confirmation.
+
 ## Global Constraints
 
 - Streaming applies to **plain-text replies only**. Tool-call turns keep today's behavior: run the tool, speak an **app-templated** confirmation built after the tool result exists.
