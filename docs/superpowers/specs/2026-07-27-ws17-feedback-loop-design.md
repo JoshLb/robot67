@@ -1,4 +1,4 @@
-# WS15: Feedback loop — learning what the kids ask — design
+# WS17: Feedback loop — learning what the kids ask — design
 
 **Date:** 2026-07-27
 **Status:** Approved
@@ -13,12 +13,12 @@ conversations.
 ## Umbrella: the four pieces, and which ones get built
 
 The original ask ("learn what they ask, how they react") decomposes into four
-separable subsystems. Only **A and B** are in scope for WS15.
+separable subsystems. Only **A and B** are in scope for WS17.
 
 | | Piece | What it is | Depends on | Status |
 |---|---|---|---|---|
-| **A** | Turn journal | Capped on-device log of per-turn behavioural metadata | — | **WS15** |
-| **B** | Insight digest | LLM rolls a batch of turns into short pattern lines | A | **WS15** |
+| **A** | Turn journal | Capped on-device log of per-turn behavioural metadata | — | **WS17** |
+| **B** | Insight digest | LLM rolls a batch of turns into short pattern lines | A | **WS17** |
 | **C** | Kid memory | Bounded per-kid fact list injected into the system prompt | A, B | Future workstream |
 | **D** | Voice ID | Speaker embedding to tell E from Moo without a tap | — | **Recommended: do not build** |
 
@@ -312,7 +312,7 @@ controllers against fakes at the seam:
 - **`sanitizeInsightLine`** — pure function, tested directly: strips quotes,
   rejects over-long lines, passes ordinary pattern lines through unchanged.
 
-## Out of scope (WS15)
+## Out of scope (WS17)
 
 - C (kid memory) and D (voice ID) — see the umbrella table.
 - Any in-app UI for reading the digest.
