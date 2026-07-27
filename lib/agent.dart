@@ -37,6 +37,22 @@ class ToolCallReply extends AgentReply {
   final Map<String, dynamic> args;
 }
 
+// ── Streaming events — what askStream yields over one turn ────────────────────
+
+/// One event in a streamed turn: a chunk of spoken text, or a tool call.
+sealed class AgentEvent {}
+
+class TextDelta extends AgentEvent {
+  TextDelta(this.text);
+  final String text;
+}
+
+class ToolCallEvent extends AgentEvent {
+  ToolCallEvent(this.name, this.args);
+  final String name;
+  final Map<String, dynamic> args;
+}
+
 // ── LlmClient — the model-call seam ───────────────────────────────────────────
 
 abstract class LlmClient {
@@ -45,11 +61,29 @@ abstract class LlmClient {
     List<ChatMessage> history, {
     List<ToolDef> tools = const [],
   });
+
+  /// Streams a turn as [AgentEvent]s. The default runs the non-streaming [ask]
+  /// and emits its result as one event, so any client (and test fake) works
+  /// without change. [ClaudeClient] and [GeminiClient] override this with true
+  /// token streaming so speech can begin before the whole reply is generated.
+  Stream<AgentEvent> askStream(
+    String systemPrompt,
+    List<ChatMessage> history, {
+    List<ToolDef> tools = const [],
+  }) async* {
+    final reply = await ask(systemPrompt, history, tools: tools);
+    switch (reply) {
+      case TextReply(:final text):
+        yield TextDelta(text);
+      case ToolCallReply(:final name, :final args):
+        yield ToolCallEvent(name, args);
+    }
+  }
 }
 
 // ── ClaudeClient — today's Anthropic Messages API call ───────────────────────
 
-class ClaudeClient implements LlmClient {
+class ClaudeClient extends LlmClient {
   ClaudeClient({
     required this.apiKey,
     this.model = 'claude-haiku-4-5-20251001',
@@ -112,7 +146,7 @@ class ClaudeClient implements LlmClient {
 
 // ── GeminiClient — Google AI (Gemini) generateContent call ───────────────────
 
-class GeminiClient implements LlmClient {
+class GeminiClient extends LlmClient {
   GeminiClient({
     required this.apiKey,
     this.model = 'gemini-3.5-flash-lite',
