@@ -242,7 +242,11 @@ class Journal {
 
     // Unawaited by design: the rollup must add zero latency to the turn.
     // catchError is mandatory — an unhandled async exception is a crash in
-    // Flutter, and a failed rollup is not worth crashing over.
+    // Flutter, and a failed rollup is not worth crashing over. It is also
+    // defence-in-depth rather than a reachable path today: every await inside
+    // _runRollup is already guarded by its own local try/catch, so nothing
+    // currently escapes to here. It exists so a future edit that adds an
+    // unguarded await inside _runRollup fails safe instead of crashing.
     _rollupChain = _rollupChain
         .then((_) => _runRollup(batch, from, toIndex))
         .catchError((Object _) {});
@@ -258,10 +262,17 @@ class Journal {
     String? text;
     for (var attempt = 0; attempt < 2; attempt++) {
       try {
+        // A stalled connection with no timeout would hang here forever.
+        // Because rollups are serialized through _rollupChain, a hung
+        // attempt would block every later rollup's `.then`, pinning their
+        // batches' transcripts in RAM indefinitely — exactly the durable
+        // backlog this design exists to avoid. The timeout bounds that: a
+        // stall becomes an ordinary failure, caught below and sent through
+        // the normal retry-then-drop path.
         final reply = await llm.ask(
           kRollupPrompt,
           [(role: 'user', content: batchText)],
-        );
+        ).timeout(const Duration(seconds: 30));
         if (reply is! TextReply) return; // a tool call here is nonsense
         text = reply.text;
         break;

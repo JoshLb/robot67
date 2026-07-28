@@ -620,6 +620,7 @@ void main() {
 
       expect(sink.insights, isEmpty);
       expect(journal.bufferedTurns, 0);
+      expect(llm.calls, 1); // a ToolCallReply must not trigger a retry
     });
 
     test('the buffer is empty after a successful rollup', () async {
