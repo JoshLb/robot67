@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:speech_to_text/speech_to_text.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'agent.dart';
+import 'journal.dart';
 import 'spotify.dart';
 import 'face.dart';
 import 'speech.dart';
@@ -159,6 +162,14 @@ class _Home67State extends State<Home67> {
   int _sttMs = 0;
   int _agentMs = 0;
 
+  // WS17 — turn journal. Null when no external storage dir is available, in
+  // which case journalling is simply skipped.
+  Journal? _journal;
+  int _turnIndex = 0;
+
+  /// How the current turn was started, for the journal's `trigger` field.
+  String _trigger = 'tap';
+
   // Voice settings
   List<Map<String, String>> _voices = [];
   String? _selectedVoice;
@@ -179,11 +190,34 @@ class _Home67State extends State<Home67> {
       llm: buildLlmClient(_llmProvider, claudeKey: _apiKey, geminiKey: _geminiApiKey),
       tools: spotifyTools,
     );
-    _wakeWord = WakeWordDetector(onDetected: _onMicTap);
+    _wakeWord = WakeWordDetector(onDetected: () => _onMicTap(fromWake: true));
     _initStt();
     _initTts();
     _initWakeWord();
+    _initJournal();
     _loadLlmProvider();
+  }
+
+  Future<void> _initJournal() async {
+    final sink = await FileJournalSink.create();
+    if (sink == null) {
+      debugPrint('[Journal] no external storage dir — journalling disabled');
+      return;
+    }
+    _journal = Journal(
+      sink: sink,
+      // Pinned to Haiku on purpose, independent of the Claude/Gemini toggle:
+      // a flipped toggle must not silently change what the digest looks like,
+      // or week-over-week comparisons stop meaning anything. maxTokens is
+      // raised above the conversational default because a 3-6 line digest
+      // needs ~150 output tokens and would otherwise truncate mid-line.
+      llm: ClaudeClient(
+        apiKey: _apiKey,
+        model: 'claude-haiku-4-5-20251001',
+        maxTokens: 300,
+      ),
+    );
+    debugPrint('[Journal] writing to ${sink.turnsPath}');
   }
 
   Future<void> _initWakeWord() async {
@@ -455,13 +489,16 @@ class _Home67State extends State<Home67> {
     );
   }
 
-  Future<void> _onMicTap() async {
+  Future<void> _onMicTap({bool fromWake = false}) async {
     switch (_state) {
       case AppState.listening:
         await _stt.stop();
         _goIdle();
         return;
       case AppState.speaking:
+        // The kid cut 6-7 off mid-sentence. Correlated to the turn that is
+        // currently being spoken.
+        unawaited(_journal?.recordBargeIn(_turnIndex) ?? Future<void>.value());
         await _tts.stop();
         _goIdle();
         return;
@@ -484,6 +521,7 @@ class _Home67State extends State<Home67> {
     });
 
     _sttTurn.reset();
+    _trigger = fromWake ? 'wake' : 'tap';
 
     if (_wakeWordAvailable) _wakeWord.stop();
 
@@ -508,6 +546,9 @@ class _Home67State extends State<Home67> {
     await _stt.stop();
     setState(() => _state = AppState.processing);
 
+    final turnIndex = ++_turnIndex;
+    String? toolUsed;
+
     try {
       _agentStopwatch
         ..reset()
@@ -518,6 +559,7 @@ class _Home67State extends State<Home67> {
 
       final String spokenText;
       if (reply is ToolCallReply) {
+        toolUsed = reply.name;
         spokenText = await _runTool(reply.name, reply.args);
       } else {
         spokenText = (reply as TextReply).text;
@@ -534,7 +576,34 @@ class _Home67State extends State<Home67> {
         ..reset()
         ..start();
       await _tts.speak(prepareForSpeech(spokenText));
+
+      // Journalling is fire-and-forget and never throws — it must add no
+      // latency to the turn and can never break the conversation.
+      unawaited(_journal?.recordTurn(
+            index: turnIndex,
+            transcript: text,
+            reply: spokenText,
+            trigger: _trigger,
+            sttMs: _sttMs,
+            agentMs: _agentMs,
+            ttsMs: _ttsStopwatch.elapsedMilliseconds,
+            tool: toolUsed,
+            outcome: 'ok',
+          ) ??
+          Future<void>.value());
     } catch (e) {
+      unawaited(_journal?.recordTurn(
+            index: turnIndex,
+            transcript: text,
+            reply: '',
+            trigger: _trigger,
+            sttMs: _sttMs,
+            agentMs: _agentStopwatch.elapsedMilliseconds,
+            ttsMs: 0,
+            tool: toolUsed,
+            outcome: 'error',
+          ) ??
+          Future<void>.value());
       _setError('Connection error — check internet.');
     }
   }
