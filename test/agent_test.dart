@@ -4,7 +4,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:robot67/agent.dart';
 
-class _FakeLlm implements LlmClient {
+class _FakeLlm extends LlmClient {
   _FakeLlm(this.replies);
   final List<String> replies;
   final List<List<ChatMessage>> calls = [];
@@ -23,7 +23,7 @@ class _FakeLlm implements LlmClient {
   }
 }
 
-class _FailingLlm implements LlmClient {
+class _FailingLlm extends LlmClient {
   @override
   Future<AgentReply> ask(
     String systemPrompt,
