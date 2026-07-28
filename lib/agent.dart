@@ -290,6 +290,75 @@ class GeminiClient extends LlmClient {
             'parameters': t.parameters,
           })
       .toList();
+
+  @override
+  Stream<AgentEvent> askStream(
+    String systemPrompt,
+    List<ChatMessage> history, {
+    List<ToolDef> tools = const [],
+  }) async* {
+    final request = http.Request(
+      'POST',
+      Uri.parse(
+        'https://generativelanguage.googleapis.com/v1beta/models/$model:streamGenerateContent?alt=sse',
+      ),
+    )
+      ..headers.addAll({
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      })
+      ..body = jsonEncode({
+        'systemInstruction': {
+          'parts': [
+            {'text': systemPrompt},
+          ],
+        },
+        'contents': history
+            .map((m) => {
+                  'role': m.role == 'assistant' ? 'model' : 'user',
+                  'parts': [
+                    {'text': m.content},
+                  ],
+                })
+            .toList(),
+        'generationConfig': {'maxOutputTokens': 120},
+        if (tools.isNotEmpty)
+          'tools': [
+            {'functionDeclarations': _functionDeclarations(tools)},
+          ],
+      });
+
+    final res = await _http.send(request);
+    if (res.statusCode != 200) {
+      final body = await res.stream.bytesToString();
+      throw Exception('Gemini API ${res.statusCode}: $body');
+    }
+
+    await for (final line
+        in res.stream.transform(utf8.decoder).transform(const LineSplitter())) {
+      if (!line.startsWith('data:')) continue;
+      final data = line.substring(5).trim();
+      if (data.isEmpty) continue;
+      final chunk = jsonDecode(data) as Map<String, dynamic>;
+      final candidates = chunk['candidates'] as List?;
+      if (candidates == null || candidates.isEmpty) continue;
+      final content = candidates.first['content'] as Map<String, dynamic>?;
+      if (content == null) continue;
+      final parts =
+          (content['parts'] as List?)?.cast<Map<String, dynamic>>() ?? const [];
+      for (final part in parts) {
+        if (part['functionCall'] != null) {
+          final fc = part['functionCall'] as Map<String, dynamic>;
+          yield ToolCallEvent(
+            fc['name'] as String,
+            ((fc['args'] as Map?) ?? const {}).cast<String, dynamic>(),
+          );
+        } else if (part['text'] != null) {
+          yield TextDelta(part['text'] as String);
+        }
+      }
+    }
+  }
 }
 
 // ── LlmProvider — which backend Agent67 is currently using ───────────────────

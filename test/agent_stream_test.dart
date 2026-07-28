@@ -82,4 +82,40 @@ void main() {
       expect(tool.args, {'query': 'jazz'});
     });
   });
+
+  group('GeminiClient.askStream', () {
+    test('emits text deltas for a text reply', () async {
+      final sse = [
+        'data: {"candidates":[{"content":{"parts":[{"text":"Hi"}]}}]}',
+        '',
+        'data: {"candidates":[{"content":{"parts":[{"text":" friend."}]}}]}',
+        '',
+      ].join('\n');
+      final client = GeminiClient(
+        apiKey: 'k',
+        httpClient: MockClient.streaming((req, body) async =>
+            http.StreamedResponse(Stream.value(utf8.encode(sse)), 200)),
+      );
+      final events = await client
+          .askStream('sys', [(role: 'user', content: 'hi')]).toList();
+      expect(events.whereType<TextDelta>().map((e) => e.text).toList(),
+          ['Hi', ' friend.']);
+    });
+
+    test('emits a tool call event for a functionCall part', () async {
+      final sse = [
+        'data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"play_music","args":{"query":"jazz"}}}]}}]}',
+        '',
+      ].join('\n');
+      final client = GeminiClient(
+        apiKey: 'k',
+        httpClient: MockClient.streaming((req, body) async =>
+            http.StreamedResponse(Stream.value(utf8.encode(sse)), 200)),
+      );
+      final events = await client.askStream('sys', const []).toList();
+      final tool = events.whereType<ToolCallEvent>().single;
+      expect(tool.name, 'play_music');
+      expect(tool.args, {'query': 'jazz'});
+    });
+  });
 }
