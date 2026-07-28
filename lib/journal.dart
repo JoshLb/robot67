@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'agent.dart';
+
 /// WS17 — the turn journal and insight digest.
 ///
 /// Two append-only JSONL files live under the app's external files dir so
@@ -107,3 +109,102 @@ String encodeInsightRow({
       'to': to,
       'lines': lines,
     });
+
+// ── JournalSink — the file-I/O seam ──────────────────────────────────────────
+
+/// Where journal lines go. Abstracted purely so [Journal] is testable without
+/// touching the filesystem — the same seam pattern as `SpotifyRemote` and
+/// `LlmClient`.
+abstract class JournalSink {
+  Future<void> appendTurn(String jsonLine);
+  Future<void> appendInsight(String jsonLine);
+}
+
+/// One buffered turn, held in RAM only, never written anywhere.
+typedef _BufferedTurn = ({String transcript, String reply});
+
+// ── Journal — per-turn metadata now, aggregate insight every N turns ────────
+
+class Journal {
+  Journal({
+    required this.sink,
+    required this.llm,
+    this.turnsPerRollup = 10,
+  });
+
+  final JournalSink sink;
+
+  /// A **pinned** client — deliberately not `Agent67`'s swappable one, so
+  /// flipping the Claude/Gemini toggle cannot change what the digest looks
+  /// like week over week.
+  final LlmClient llm;
+
+  final int turnsPerRollup;
+
+  /// Transcripts and replies awaiting the next rollup. RAM only. Never
+  /// written to [sink], never persisted, discarded on every path.
+  final List<_BufferedTurn> _buffer = [];
+
+  String? _lastTranscript;
+
+  /// How many turns are waiting for the next rollup. Visible so tests can
+  /// assert the privacy guarantee directly.
+  int get bufferedTurns => _buffer.length;
+
+  static String _normalize(String s) =>
+      s.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+
+  /// Appends one turn's metadata immediately, and buffers [transcript] and
+  /// [reply] in RAM for the next rollup. Neither string is ever written to
+  /// [sink]. Never throws — a journalling failure must never interrupt a
+  /// conversation.
+  Future<void> recordTurn({
+    required int index,
+    required String transcript,
+    required String reply,
+    required String trigger,
+    required int sttMs,
+    required int agentMs,
+    required int ttsMs,
+    String? tool,
+    required String outcome,
+  }) async {
+    final repeat = _lastTranscript != null &&
+        _normalize(transcript) == _normalize(_lastTranscript!);
+    _lastTranscript = transcript;
+
+    try {
+      await sink.appendTurn(encodeTurnRow(
+        at: DateTime.now(),
+        index: index,
+        trigger: trigger,
+        sttMs: sttMs,
+        agentMs: agentMs,
+        ttsMs: ttsMs,
+        tool: tool,
+        outcome: outcome,
+        charsIn: transcript.length,
+        charsOut: reply.length,
+        repeat: repeat,
+      ));
+    } catch (_) {
+      // Lost data, not a broken conversation.
+    }
+
+    // Buffering happens even if the metadata write failed — the two are
+    // independent, and the rollup is the more interesting of the two.
+    _buffer.add((transcript: transcript, reply: reply));
+  }
+
+  /// Appends a standalone barge-in marker correlated to a turn index.
+  /// Never throws.
+  Future<void> recordBargeIn(int turnIndex) async {
+    try {
+      await sink.appendTurn(
+        encodeBargeInRow(at: DateTime.now(), index: turnIndex),
+      );
+    } catch (_) {
+      // As above.
+    }
+  }
+}

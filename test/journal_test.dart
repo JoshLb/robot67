@@ -1,7 +1,71 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:robot67/agent.dart';
 import 'package:robot67/journal.dart';
+
+class FakeJournalSink implements JournalSink {
+  final List<String> turns = [];
+  final List<String> insights = [];
+
+  /// All lines this sink has ever seen, for the "no transcript ever reaches
+  /// the sink" assertion.
+  List<String> get all => [...turns, ...insights];
+
+  @override
+  Future<void> appendTurn(String jsonLine) async => turns.add(jsonLine);
+
+  @override
+  Future<void> appendInsight(String jsonLine) async => insights.add(jsonLine);
+}
+
+class ThrowingJournalSink implements JournalSink {
+  @override
+  Future<void> appendTurn(String jsonLine) async => throw Exception('disk full');
+
+  @override
+  Future<void> appendInsight(String jsonLine) async =>
+      throw Exception('disk full');
+}
+
+/// Returns a fixed text reply and records what it was asked.
+class FakeLlm implements LlmClient {
+  FakeLlm(this.reply);
+  final String reply;
+  final List<String> systemPrompts = [];
+  final List<List<ChatMessage>> histories = [];
+  final List<List<ToolDef>> toolsSeen = [];
+  int calls = 0;
+
+  @override
+  Future<AgentReply> ask(
+    String systemPrompt,
+    List<ChatMessage> history, {
+    List<ToolDef> tools = const [],
+  }) async {
+    calls++;
+    systemPrompts.add(systemPrompt);
+    histories.add(history);
+    toolsSeen.add(tools);
+    return TextReply(reply);
+  }
+}
+
+/// Helper: drive [journal] through [n] turns with distinct transcripts.
+Future<void> pumpTurns(Journal journal, int n, {int startIndex = 0}) async {
+  for (var k = 0; k < n; k++) {
+    await journal.recordTurn(
+      index: startIndex + k,
+      transcript: 'why is the sky blue number $k',
+      reply: 'because of scattering number $k',
+      trigger: 'tap',
+      sttMs: 100,
+      agentMs: 200,
+      ttsMs: 300,
+      outcome: 'ok',
+    );
+  }
+}
 
 void main() {
   group('sanitizeInsightLine', () {
@@ -174,6 +238,208 @@ void main() {
       expect(kRollupPrompt, contains('Never quote the child'));
       expect(kRollupPrompt, contains('Never include names'));
       expect(kRollupPrompt, contains('Do not invent'));
+    });
+  });
+
+  group('Journal.recordTurn', () {
+    test('appends exactly one correctly-shaped row per turn', () async {
+      final sink = FakeJournalSink();
+      final journal = Journal(
+        sink: sink,
+        llm: FakeLlm('a line'),
+        turnsPerRollup: 100, // never fires in this group
+      );
+
+      await journal.recordTurn(
+        index: 7,
+        transcript: 'tell me about sharks',
+        reply: 'sharks are fish!',
+        trigger: 'wake',
+        sttMs: 1800,
+        agentMs: 900,
+        ttsMs: 300,
+        tool: 'play_music',
+        outcome: 'ok',
+      );
+
+      expect(sink.turns, hasLength(1));
+      final row = jsonDecode(sink.turns.single) as Map<String, dynamic>;
+      expect(row['i'], 7);
+      expect(row['trigger'], 'wake');
+      expect(row['stt_ms'], 1800);
+      expect(row['agent_ms'], 900);
+      expect(row['tts_ms'], 300);
+      expect(row['tool'], 'play_music');
+      expect(row['outcome'], 'ok');
+      expect(row['chars_in'], 'tell me about sharks'.length);
+      expect(row['chars_out'], 'sharks are fish!'.length);
+      expect(row['repeat'], isFalse);
+    });
+
+    test('writes no transcript or reply text into the row', () async {
+      final sink = FakeJournalSink();
+      final journal = Journal(
+        sink: sink,
+        llm: FakeLlm('a line'),
+        turnsPerRollup: 100,
+      );
+
+      await journal.recordTurn(
+        index: 0,
+        transcript: 'tell me about sharks',
+        reply: 'sharks are fish',
+        trigger: 'tap',
+        sttMs: 0,
+        agentMs: 0,
+        ttsMs: 0,
+        outcome: 'ok',
+      );
+
+      expect(sink.turns.single, isNot(contains('sharks')));
+      expect(sink.turns.single, isNot(contains('tell me')));
+    });
+
+    test('flags repeat when the transcript matches the previous turn', () async {
+      final sink = FakeJournalSink();
+      final journal = Journal(
+        sink: sink,
+        llm: FakeLlm('a line'),
+        turnsPerRollup: 100,
+      );
+
+      for (var i = 0; i < 2; i++) {
+        await journal.recordTurn(
+          index: i,
+          transcript: 'What is a shark?',
+          reply: 'a fish',
+          trigger: 'tap',
+          sttMs: 0,
+          agentMs: 0,
+          ttsMs: 0,
+          outcome: 'ok',
+        );
+      }
+
+      final first = jsonDecode(sink.turns[0]) as Map<String, dynamic>;
+      final second = jsonDecode(sink.turns[1]) as Map<String, dynamic>;
+      expect(first['repeat'], isFalse);
+      expect(second['repeat'], isTrue);
+    });
+
+    test('repeat detection ignores case and surrounding whitespace', () async {
+      final sink = FakeJournalSink();
+      final journal = Journal(
+        sink: sink,
+        llm: FakeLlm('a line'),
+        turnsPerRollup: 100,
+      );
+
+      await journal.recordTurn(
+        index: 0, transcript: 'What is a shark?', reply: 'r',
+        trigger: 'tap', sttMs: 0, agentMs: 0, ttsMs: 0, outcome: 'ok',
+      );
+      await journal.recordTurn(
+        index: 1, transcript: '  what is a SHARK?  ', reply: 'r',
+        trigger: 'tap', sttMs: 0, agentMs: 0, ttsMs: 0, outcome: 'ok',
+      );
+
+      expect((jsonDecode(sink.turns[1]) as Map)['repeat'], isTrue);
+    });
+
+    test('a different transcript clears the repeat flag again', () async {
+      final sink = FakeJournalSink();
+      final journal = Journal(
+        sink: sink,
+        llm: FakeLlm('a line'),
+        turnsPerRollup: 100,
+      );
+
+      await journal.recordTurn(
+        index: 0, transcript: 'same', reply: 'r',
+        trigger: 'tap', sttMs: 0, agentMs: 0, ttsMs: 0, outcome: 'ok',
+      );
+      await journal.recordTurn(
+        index: 1, transcript: 'same', reply: 'r',
+        trigger: 'tap', sttMs: 0, agentMs: 0, ttsMs: 0, outcome: 'ok',
+      );
+      await journal.recordTurn(
+        index: 2, transcript: 'different now', reply: 'r',
+        trigger: 'tap', sttMs: 0, agentMs: 0, ttsMs: 0, outcome: 'ok',
+      );
+
+      expect((jsonDecode(sink.turns[2]) as Map)['repeat'], isFalse);
+    });
+
+    test('a sink that throws does not propagate out of recordTurn', () async {
+      final journal = Journal(
+        sink: ThrowingJournalSink(),
+        llm: FakeLlm('a line'),
+        turnsPerRollup: 100,
+      );
+
+      await expectLater(
+        journal.recordTurn(
+          index: 0, transcript: 't', reply: 'r',
+          trigger: 'tap', sttMs: 0, agentMs: 0, ttsMs: 0, outcome: 'ok',
+        ),
+        completes,
+      );
+    });
+
+    test('a failed metadata write still buffers the turn for rollup', () async {
+      final journal = Journal(
+        sink: ThrowingJournalSink(),
+        llm: FakeLlm('a line'),
+        turnsPerRollup: 100,
+      );
+
+      await pumpTurns(journal, 3);
+
+      expect(journal.bufferedTurns, 3);
+    });
+  });
+
+  group('Journal.recordBargeIn', () {
+    test('appends a correlated row carrying the same turn index', () async {
+      final sink = FakeJournalSink();
+      final journal = Journal(
+        sink: sink,
+        llm: FakeLlm('a line'),
+        turnsPerRollup: 100,
+      );
+
+      await journal.recordTurn(
+        index: 42, transcript: 't', reply: 'r',
+        trigger: 'tap', sttMs: 0, agentMs: 0, ttsMs: 0, outcome: 'ok',
+      );
+      await journal.recordBargeIn(42);
+
+      expect(sink.turns, hasLength(2));
+      final marker = jsonDecode(sink.turns[1]) as Map<String, dynamic>;
+      expect(marker['i'], 42);
+      expect(marker['event'], 'barge_in');
+    });
+
+    test('does not propagate a sink failure', () async {
+      final journal = Journal(
+        sink: ThrowingJournalSink(),
+        llm: FakeLlm('a line'),
+        turnsPerRollup: 100,
+      );
+
+      await expectLater(journal.recordBargeIn(1), completes);
+    });
+
+    test('does not add anything to the rollup buffer', () async {
+      final journal = Journal(
+        sink: FakeJournalSink(),
+        llm: FakeLlm('a line'),
+        turnsPerRollup: 100,
+      );
+
+      await journal.recordBargeIn(1);
+
+      expect(journal.bufferedTurns, 0);
     });
   });
 }
