@@ -51,6 +51,63 @@ class FakeLlm implements LlmClient {
   }
 }
 
+/// Fails [failTimes] calls, then succeeds.
+class FlakyLlm implements LlmClient {
+  FlakyLlm({required this.failTimes, this.reply = 'recovered line'});
+  final int failTimes;
+  final String reply;
+  int calls = 0;
+
+  @override
+  Future<AgentReply> ask(
+    String systemPrompt,
+    List<ChatMessage> history, {
+    List<ToolDef> tools = const [],
+  }) async {
+    calls++;
+    if (calls <= failTimes) throw Exception('network down');
+    return TextReply(reply);
+  }
+}
+
+/// Returns a ToolCallReply, which the rollup must ignore.
+class ToolCallingLlm implements LlmClient {
+  int calls = 0;
+
+  @override
+  Future<AgentReply> ask(
+    String systemPrompt,
+    List<ChatMessage> history, {
+    List<ToolDef> tools = const [],
+  }) async {
+    calls++;
+    return ToolCallReply('play_music', {'query': 'x'});
+  }
+}
+
+/// Records the maximum number of concurrently in-flight `ask` calls.
+class ConcurrencyProbeLlm implements LlmClient {
+  int inFlight = 0;
+  int maxInFlight = 0;
+  int calls = 0;
+
+  @override
+  Future<AgentReply> ask(
+    String systemPrompt,
+    List<ChatMessage> history, {
+    List<ToolDef> tools = const [],
+  }) async {
+    calls++;
+    inFlight++;
+    maxInFlight = inFlight > maxInFlight ? inFlight : maxInFlight;
+    // Yield across several microtask/event-loop turns so an unserialized
+    // implementation would genuinely overlap here.
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    inFlight--;
+    return TextReply('a pattern line');
+  }
+}
+
 /// Helper: drive [journal] through [n] turns with distinct transcripts.
 Future<void> pumpTurns(Journal journal, int n, {int startIndex = 0}) async {
   for (var k = 0; k < n; k++) {
@@ -440,6 +497,276 @@ void main() {
       await journal.recordBargeIn(1);
 
       expect(journal.bufferedTurns, 0);
+    });
+  });
+
+  group('Journal rollup', () {
+    test('does not fire before the Nth turn', () async {
+      final llm = FakeLlm('a pattern line');
+      final journal = Journal(
+        sink: FakeJournalSink(),
+        llm: llm,
+        turnsPerRollup: 10,
+      );
+
+      await pumpTurns(journal, 9);
+      await journal.rollupSettled;
+
+      expect(llm.calls, 0);
+      expect(journal.bufferedTurns, 9);
+    });
+
+    test('fires exactly once on the Nth turn', () async {
+      final sink = FakeJournalSink();
+      final llm = FakeLlm('a pattern line');
+      final journal = Journal(sink: sink, llm: llm, turnsPerRollup: 10);
+
+      await pumpTurns(journal, 10);
+      await journal.rollupSettled;
+
+      expect(llm.calls, 1);
+      expect(sink.insights, hasLength(1));
+    });
+
+    test('sends the pinned rollup prompt and no tools', () async {
+      final llm = FakeLlm('a pattern line');
+      final journal = Journal(
+        sink: FakeJournalSink(),
+        llm: llm,
+        turnsPerRollup: 10,
+      );
+
+      await pumpTurns(journal, 10);
+      await journal.rollupSettled;
+
+      expect(llm.systemPrompts.single, kRollupPrompt);
+      expect(llm.toolsSeen.single, isEmpty);
+      expect(llm.histories.single, hasLength(1));
+      expect(llm.histories.single.single.role, 'user');
+    });
+
+    test('writes an insight row spanning the batch index range', () async {
+      final sink = FakeJournalSink();
+      final journal = Journal(
+        sink: sink,
+        llm: FakeLlm('a pattern line'),
+        turnsPerRollup: 10,
+      );
+
+      await pumpTurns(journal, 10, startIndex: 40);
+      await journal.rollupSettled;
+
+      final row = jsonDecode(sink.insights.single) as Map<String, dynamic>;
+      expect(row['from'], 40);
+      expect(row['to'], 49);
+      expect(row['lines'], ['a pattern line']);
+    });
+
+    test('splits a multi-line reply into separate sanitized lines', () async {
+      final sink = FakeJournalSink();
+      final journal = Journal(
+        sink: sink,
+        llm: FakeLlm('four science questions\n"two about sharks"\n\nthird line'),
+        turnsPerRollup: 10,
+      );
+
+      await pumpTurns(journal, 10);
+      await journal.rollupSettled;
+
+      final row = jsonDecode(sink.insights.single) as Map<String, dynamic>;
+      expect(row['lines'], [
+        'four science questions',
+        'two about sharks',
+        'third line',
+      ]);
+    });
+
+    test('drops over-long lines but keeps the good ones', () async {
+      final sink = FakeJournalSink();
+      final journal = Journal(
+        sink: sink,
+        llm: FakeLlm('good line\n${'x' * (kMaxInsightLineChars + 1)}\nalso good'),
+        turnsPerRollup: 10,
+      );
+
+      await pumpTurns(journal, 10);
+      await journal.rollupSettled;
+
+      final row = jsonDecode(sink.insights.single) as Map<String, dynamic>;
+      expect(row['lines'], ['good line', 'also good']);
+    });
+
+    test('writes nothing when every line is rejected', () async {
+      final sink = FakeJournalSink();
+      final journal = Journal(
+        sink: sink,
+        llm: FakeLlm('${'x' * (kMaxInsightLineChars + 1)}\n""'),
+        turnsPerRollup: 10,
+      );
+
+      await pumpTurns(journal, 10);
+      await journal.rollupSettled;
+
+      expect(sink.insights, isEmpty);
+    });
+
+    test('ignores a ToolCallReply without writing or crashing', () async {
+      final sink = FakeJournalSink();
+      final llm = ToolCallingLlm();
+      final journal = Journal(sink: sink, llm: llm, turnsPerRollup: 10);
+
+      await pumpTurns(journal, 10);
+      await journal.rollupSettled;
+
+      expect(sink.insights, isEmpty);
+      expect(journal.bufferedTurns, 0);
+    });
+
+    test('the buffer is empty after a successful rollup', () async {
+      final journal = Journal(
+        sink: FakeJournalSink(),
+        llm: FakeLlm('a pattern line'),
+        turnsPerRollup: 10,
+      );
+
+      await pumpTurns(journal, 10);
+      await journal.rollupSettled;
+
+      expect(journal.bufferedTurns, 0);
+    });
+
+    test('THE PRIVACY GUARANTEE: the buffer is empty after a FAILED rollup',
+        () async {
+      final journal = Journal(
+        sink: FakeJournalSink(),
+        llm: FlakyLlm(failTimes: 99), // never succeeds
+        turnsPerRollup: 10,
+      );
+
+      await pumpTurns(journal, 10);
+      await journal.rollupSettled;
+
+      expect(journal.bufferedTurns, 0);
+    });
+
+    test('retries a failed rollup exactly once, then gives up', () async {
+      final sink = FakeJournalSink();
+      final llm = FlakyLlm(failTimes: 99);
+      final journal = Journal(sink: sink, llm: llm, turnsPerRollup: 10);
+
+      await pumpTurns(journal, 10);
+      await journal.rollupSettled;
+
+      expect(llm.calls, 2); // initial attempt + one retry
+      expect(sink.insights, isEmpty);
+    });
+
+    test('a retry that succeeds writes the insight row', () async {
+      final sink = FakeJournalSink();
+      final llm = FlakyLlm(failTimes: 1);
+      final journal = Journal(sink: sink, llm: llm, turnsPerRollup: 10);
+
+      await pumpTurns(journal, 10);
+      await journal.rollupSettled;
+
+      expect(llm.calls, 2);
+      expect(sink.insights, hasLength(1));
+      final row = jsonDecode(sink.insights.single) as Map<String, dynamic>;
+      expect(row['lines'], ['recovered line']);
+    });
+
+    test('a failed rollup does not re-send the dropped batch later', () async {
+      final sink = FakeJournalSink();
+      final llm = FlakyLlm(failTimes: 2); // first rollup fails both attempts
+      final journal = Journal(sink: sink, llm: llm, turnsPerRollup: 10);
+
+      await pumpTurns(journal, 10, startIndex: 0);
+      await journal.rollupSettled;
+      await pumpTurns(journal, 10, startIndex: 10);
+      await journal.rollupSettled;
+
+      // 2 failed calls for batch one, 1 successful for batch two.
+      expect(llm.calls, 3);
+      final row = jsonDecode(sink.insights.single) as Map<String, dynamic>;
+      expect(row['from'], 10);
+      expect(row['to'], 19);
+    });
+
+    test('two rollups in quick succession never overlap', () async {
+      final llm = ConcurrencyProbeLlm();
+      final journal = Journal(
+        sink: FakeJournalSink(),
+        llm: llm,
+        turnsPerRollup: 2,
+      );
+
+      // Four turns back to back => two rollups fired in quick succession.
+      await pumpTurns(journal, 4);
+      await journal.rollupSettled;
+
+      expect(llm.calls, 2);
+      expect(llm.maxInFlight, 1);
+    });
+
+    test('a sink that throws on insight does not escape the rollup', () async {
+      final journal = Journal(
+        sink: ThrowingJournalSink(),
+        llm: FakeLlm('a pattern line'),
+        turnsPerRollup: 10,
+      );
+
+      await pumpTurns(journal, 10);
+
+      await expectLater(journal.rollupSettled, completes);
+      expect(journal.bufferedTurns, 0);
+    });
+
+    test('NO TRANSCRIPT TEXT EVER REACHES THE SINK', () async {
+      final sink = FakeJournalSink();
+      final journal = Journal(
+        sink: sink,
+        llm: FakeLlm('a pattern line'),
+        turnsPerRollup: 10,
+      );
+
+      for (var i = 0; i < 10; i++) {
+        await journal.recordTurn(
+          index: i,
+          transcript: 'SECRETTRANSCRIPT$i about my school',
+          reply: 'SECRETREPLY$i',
+          trigger: 'tap',
+          sttMs: 0,
+          agentMs: 0,
+          ttsMs: 0,
+          outcome: 'ok',
+        );
+      }
+      await journal.rollupSettled;
+
+      expect(sink.all, isNotEmpty);
+      for (final line in sink.all) {
+        expect(line, isNot(contains('SECRETTRANSCRIPT')));
+        expect(line, isNot(contains('SECRETREPLY')));
+        expect(line, isNot(contains('school')));
+      }
+    });
+
+    test('the buffer starts a fresh index range after a rollup', () async {
+      final sink = FakeJournalSink();
+      final journal = Journal(
+        sink: sink,
+        llm: FakeLlm('a pattern line'),
+        turnsPerRollup: 5,
+      );
+
+      await pumpTurns(journal, 10, startIndex: 100);
+      await journal.rollupSettled;
+
+      expect(sink.insights, hasLength(2));
+      final first = jsonDecode(sink.insights[0]) as Map<String, dynamic>;
+      final second = jsonDecode(sink.insights[1]) as Map<String, dynamic>;
+      expect([first['from'], first['to']], [100, 104]);
+      expect([second['from'], second['to']], [105, 109]);
     });
   });
 }

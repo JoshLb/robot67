@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'agent.dart';
@@ -147,6 +148,20 @@ class Journal {
 
   String? _lastTranscript;
 
+  /// Index of the first turn in the current buffer, for the insight row's
+  /// `from` field. Introduced here rather than in Task 3 because nothing read
+  /// it until the rollup existed.
+  int? _bufferFromIndex;
+
+  /// Serializes rollups so two can never run concurrently against the same
+  /// client — the same chained-Future technique `wake_word.dart` uses to keep
+  /// overlapping async ONNX calls off one session.
+  Future<void> _rollupChain = Future<void>.value();
+
+  /// Completes when every in-flight rollup has finished. Production code
+  /// never awaits this — it exists so tests need no arbitrary delays.
+  Future<void> get rollupSettled => _rollupChain;
+
   /// How many turns are waiting for the next rollup. Visible so tests can
   /// assert the privacy guarantee directly.
   int get bufferedTurns => _buffer.length;
@@ -193,7 +208,10 @@ class Journal {
 
     // Buffering happens even if the metadata write failed — the two are
     // independent, and the rollup is the more interesting of the two.
+    _bufferFromIndex ??= index;
     _buffer.add((transcript: transcript, reply: reply));
+
+    if (_buffer.length >= turnsPerRollup) _fireRollup(index);
   }
 
   /// Appends a standalone barge-in marker correlated to a turn index.
@@ -205,6 +223,67 @@ class Journal {
       );
     } catch (_) {
       // As above.
+    }
+  }
+
+  /// Hands the buffered batch to a serialized background rollup.
+  ///
+  /// The buffer is snapshotted and cleared **synchronously, here** — before
+  /// the network call is even started. That is deliberate and is the whole
+  /// privacy guarantee: there is no path (success, failure, timeout, app
+  /// kill) on which unsummarised transcripts survive in RAM, and no queue
+  /// that could quietly become the durable transcript store this design
+  /// exists to avoid.
+  void _fireRollup(int toIndex) {
+    final batch = List<_BufferedTurn>.of(_buffer);
+    final from = _bufferFromIndex ?? toIndex;
+    _buffer.clear();
+    _bufferFromIndex = null;
+
+    // Unawaited by design: the rollup must add zero latency to the turn.
+    // catchError is mandatory — an unhandled async exception is a crash in
+    // Flutter, and a failed rollup is not worth crashing over.
+    _rollupChain = _rollupChain
+        .then((_) => _runRollup(batch, from, toIndex))
+        .catchError((Object _) {});
+    unawaited(_rollupChain);
+  }
+
+  Future<void> _runRollup(List<_BufferedTurn> batch, int from, int to) async {
+    final batchText = batch
+        .map((t) => 'Child: ${t.transcript}\nRobot: ${t.reply}')
+        .join('\n\n');
+
+    // One attempt, then exactly one retry. Then the batch is gone for good.
+    String? text;
+    for (var attempt = 0; attempt < 2; attempt++) {
+      try {
+        final reply = await llm.ask(
+          kRollupPrompt,
+          [(role: 'user', content: batchText)],
+        );
+        if (reply is! TextReply) return; // a tool call here is nonsense
+        text = reply.text;
+        break;
+      } catch (_) {
+        // Fall through to the retry; on the second failure, give up.
+      }
+    }
+    if (text == null) return;
+
+    final lines = text
+        .split('\n')
+        .map(sanitizeInsightLine)
+        .whereType<String>()
+        .toList();
+    if (lines.isEmpty) return;
+
+    try {
+      await sink.appendInsight(
+        encodeInsightRow(at: DateTime.now(), from: from, to: to, lines: lines),
+      );
+    } catch (_) {
+      // Lost insight, not a broken conversation.
     }
   }
 }
