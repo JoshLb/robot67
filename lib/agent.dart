@@ -408,6 +408,15 @@ class Agent67 {
     return llm.ask(systemPrompt, turnHistory, tools: tools);
   }
 
+  /// Streaming counterpart to [requestReply]: forwards the model's [AgentEvent]
+  /// stream for the tentative turn history, so the caller can speak sentences
+  /// as they arrive. Does not touch stored history — call [completeTurn] once
+  /// the actual spoken text is known.
+  Stream<AgentEvent> requestReplyStream(String userText) {
+    final turnHistory = [..._history, (role: 'user', content: userText)];
+    return llm.askStream(systemPrompt, turnHistory, tools: tools);
+  }
+
   /// Records one turn in history: the user's message and whatever text was
   /// actually spoken back. A turn that never completes (requestReply threw,
   /// or the caller's tool execution threw) must not leave a dangling

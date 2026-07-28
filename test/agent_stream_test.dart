@@ -16,6 +16,24 @@ class _TextOnlyFake extends LlmClient {
       reply;
 }
 
+class _EventFake extends LlmClient {
+  _EventFake(this.events);
+  final List<AgentEvent> events;
+  List<ChatMessage>? lastHistory;
+  @override
+  Future<AgentReply> ask(String systemPrompt, List<ChatMessage> history,
+          {List<ToolDef> tools = const []}) async =>
+      TextReply('unused');
+  @override
+  Stream<AgentEvent> askStream(String systemPrompt, List<ChatMessage> history,
+      {List<ToolDef> tools = const []}) async* {
+    lastHistory = history;
+    for (final e in events) {
+      yield e;
+    }
+  }
+}
+
 void main() {
   group('LlmClient.askStream default adapter', () {
     test('adapts a TextReply into a single TextDelta', () async {
@@ -116,6 +134,24 @@ void main() {
       final tool = events.whereType<ToolCallEvent>().single;
       expect(tool.name, 'play_music');
       expect(tool.args, {'query': 'jazz'});
+    });
+  });
+
+  group('Agent67.requestReplyStream', () {
+    test('forwards events and sends the new user message as history', () async {
+      final llm = _EventFake([TextDelta('Hi'), TextDelta(' there.')]);
+      final agent = Agent67(systemPrompt: 'sys', llm: llm);
+      final events = await agent.requestReplyStream('hello').toList();
+      expect(events.whereType<TextDelta>().map((e) => e.text).toList(),
+          ['Hi', ' there.']);
+      expect(llm.lastHistory, [(role: 'user', content: 'hello')]);
+    });
+
+    test('does not record history on its own', () async {
+      final llm = _EventFake([TextDelta('Hi')]);
+      final agent = Agent67(systemPrompt: 'sys', llm: llm);
+      await agent.requestReplyStream('hello').toList();
+      expect(agent.history, isEmpty);
     });
   });
 }
