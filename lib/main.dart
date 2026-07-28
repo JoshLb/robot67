@@ -11,6 +11,7 @@ import 'wake_word.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'voice_options.dart';
 import 'voice_settings.dart';
+import 'sentence_chunker.dart';
 
 const String _apiKey = String.fromEnvironment('CLAUDE_API_KEY');
 const String _geminiApiKey = String.fromEnvironment('GEMINI_API_KEY');
@@ -161,6 +162,10 @@ class _Home67State extends State<Home67> {
   int _sttMs = 0;
   int _agentMs = 0;
 
+  // Set true by a barge-in tap during a turn so the streaming loop stops
+  // speaking/consuming instead of continuing to the next queued sentence.
+  bool _turnCancelled = false;
+
   // Voice settings
   List<VoiceOption> _voices = [];
   VoiceOption? _selectedVoice;
@@ -232,7 +237,8 @@ class _Home67State extends State<Home67> {
     await _tts.setSpeechRate(_rate);
     await _tts.setPitch(_pitch);
     _tts.setCompletionHandler(() {
-      if (mounted) _goIdle();
+      // Idle is now driven explicitly at the end of a turn in `_sendToClaude`
+      // (a streamed reply speaks several utterances, each of which fires this).
     });
     _tts.setCancelHandler(() {
       if (mounted) _goIdle();
@@ -521,6 +527,7 @@ class _Home67State extends State<Home67> {
         _goIdle();
         return;
       case AppState.speaking:
+        _turnCancelled = true;
         await _tts.stop();
         _goIdle();
         return;
@@ -566,36 +573,96 @@ class _Home67State extends State<Home67> {
   Future<void> _sendToClaude(String text) async {
     await _stt.stop();
     setState(() => _state = AppState.processing);
+    _turnCancelled = false;
 
     try {
+      await _applyVoiceSettings();
+      // Each sentence is spoken with its own awaited speak() call; awaiting
+      // completion serializes them so they play in natural order.
+      await _tts.awaitSpeakCompletion(true);
+
       _agentStopwatch
         ..reset()
         ..start();
-      final reply = await _agent.requestReply(text);
-      _agentStopwatch.stop();
-      _agentMs = _agentStopwatch.elapsedMilliseconds;
 
-      final String spokenText;
-      if (reply is ToolCallReply) {
-        spokenText = await _runTool(reply.name, reply.args);
-      } else {
-        spokenText = (reply as TextReply).text;
+      final chunker = SentenceChunker();
+      final spoken = StringBuffer();
+      var spokeAnything = false;
+
+      await for (final event in _agent.requestReplyStream(text)) {
+        if (_turnCancelled || !mounted) return;
+
+        if (event is ToolCallEvent) {
+          // Tool turn: stop streaming text; run the tool and speak the
+          // app-templated confirmation built from its result (WS15: tool turns
+          // are not streamed).
+          if (_agentStopwatch.isRunning) {
+            _agentStopwatch.stop();
+            _agentMs = _agentStopwatch.elapsedMilliseconds;
+          }
+          final confirmation = await _runTool(event.name, event.args);
+          if (_turnCancelled || !mounted) return;
+          setState(() {
+            _response = confirmation;
+            _state = AppState.speaking;
+          });
+          _agent.completeTurn(text, confirmation);
+          _ttsStopwatch
+            ..reset()
+            ..start();
+          await _tts.speak(prepareForSpeech(confirmation));
+          if (_turnCancelled || !mounted) return;
+          _goIdle();
+          return;
+        }
+
+        // Text turn: feed the delta into the chunker and speak whole sentences.
+        final delta = (event as TextDelta).text;
+        if (_agentStopwatch.isRunning) {
+          _agentStopwatch.stop();
+          _agentMs = _agentStopwatch.elapsedMilliseconds;
+        }
+        for (final sentence in chunker.add(delta)) {
+          spokeAnything =
+              await _speakStreamedSentence(sentence, spoken, spokeAnything);
+          if (_turnCancelled || !mounted) return;
+        }
       }
 
-      if (!mounted) return;
-      await _applyVoiceSettings();
-      setState(() {
-        _response = spokenText;
-        _state = AppState.speaking;
-      });
-      _agent.completeTurn(text, spokenText);
-      _ttsStopwatch
-        ..reset()
-        ..start();
-      await _tts.speak(prepareForSpeech(spokenText));
+      // Stream ended: speak the final partial sentence, if any.
+      final tail = chunker.flush();
+      if (tail != null) {
+        spokeAnything =
+            await _speakStreamedSentence(tail, spoken, spokeAnything);
+        if (_turnCancelled || !mounted) return;
+      }
+
+      _agent.completeTurn(text, spoken.toString());
+      _goIdle();
     } catch (e) {
       _setError('Connection error — check internet.');
     }
+  }
+
+  /// Speaks one streamed sentence, flipping to the speaking state and starting
+  /// the TTS latency stopwatch on the first one. Returns the updated
+  /// "have we spoken anything yet" flag.
+  Future<bool> _speakStreamedSentence(
+    String sentence,
+    StringBuffer spoken,
+    bool spokeAnything,
+  ) async {
+    if (!spokeAnything) {
+      _ttsStopwatch
+        ..reset()
+        ..start();
+      setState(() => _state = AppState.speaking);
+    }
+    if (spoken.isNotEmpty) spoken.write(' ');
+    spoken.write(sentence);
+    setState(() => _response = spoken.toString());
+    await _tts.speak(prepareForSpeech(sentence));
+    return true;
   }
 
   Future<String> _runTool(String name, Map<String, dynamic> args) async {
