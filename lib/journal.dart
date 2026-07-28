@@ -1,5 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+
+import 'package:path_provider/path_provider.dart';
 
 import 'agent.dart';
 
@@ -296,5 +299,57 @@ class Journal {
     } catch (_) {
       // Lost insight, not a broken conversation.
     }
+  }
+}
+
+// ── FileJournalSink — two append-only JSONL files ────────────────────────────
+
+/// Writes to the app's **external** files dir
+/// (`/sdcard/Android/data/com.joshlb.robot67/files/`), which `adb pull` reads
+/// directly. The internal dir would need `adb shell run-as`, which is enough
+/// friction that the readout would not happen.
+///
+/// Trade-off, stated plainly: external app-specific storage is reachable by
+/// anyone with USB access to an unlocked phone. Under Android 10+ scoped
+/// storage other apps cannot read it. Given the contents are aggregate
+/// pattern lines rather than transcripts, that exposure is acceptable — but
+/// it is a real widening versus internal storage.
+class FileJournalSink implements JournalSink {
+  FileJournalSink(this.dir);
+
+  /// Resolves the platform's external files dir. Returns null when the
+  /// platform has none (iOS, desktop, or a device with no external storage),
+  /// in which case the caller should simply not journal.
+  static Future<FileJournalSink?> create() async {
+    try {
+      final dir = await getExternalStorageDirectory();
+      if (dir == null) return null;
+      return FileJournalSink(dir);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  final Directory dir;
+
+  String get turnsPath => '${dir.path}${Platform.pathSeparator}turns.jsonl';
+  String get insightsPath =>
+      '${dir.path}${Platform.pathSeparator}insights.jsonl';
+
+  @override
+  Future<void> appendTurn(String jsonLine) => _append(turnsPath, jsonLine);
+
+  @override
+  Future<void> appendInsight(String jsonLine) =>
+      _append(insightsPath, jsonLine);
+
+  Future<void> _append(String path, String jsonLine) async {
+    final file = File(path);
+    await file.parent.create(recursive: true);
+    await file.writeAsString(
+      '$jsonLine\n',
+      mode: FileMode.append,
+      flush: true,
+    );
   }
 }

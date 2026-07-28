@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:robot67/agent.dart';
@@ -768,6 +769,84 @@ void main() {
       final second = jsonDecode(sink.insights[1]) as Map<String, dynamic>;
       expect([first['from'], first['to']], [100, 104]);
       expect([second['from'], second['to']], [105, 109]);
+    });
+  });
+
+  group('FileJournalSink', () {
+    late Directory tmp;
+
+    setUp(() async {
+      tmp = await Directory.systemTemp.createTemp('journal_test');
+    });
+
+    tearDown(() async {
+      if (tmp.existsSync()) await tmp.delete(recursive: true);
+    });
+
+    test('writes turns and insights to separate files', () async {
+      final sink = FileJournalSink(tmp);
+
+      await sink.appendTurn('{"i":1}');
+      await sink.appendInsight('{"from":0}');
+
+      expect(File(sink.turnsPath).readAsStringSync(), '{"i":1}\n');
+      expect(File(sink.insightsPath).readAsStringSync(), '{"from":0}\n');
+    });
+
+    test('file names are turns.jsonl and insights.jsonl', () async {
+      final sink = FileJournalSink(tmp);
+      expect(sink.turnsPath, endsWith('turns.jsonl'));
+      expect(sink.insightsPath, endsWith('insights.jsonl'));
+    });
+
+    test('appends rather than overwriting', () async {
+      final sink = FileJournalSink(tmp);
+
+      await sink.appendTurn('{"i":1}');
+      await sink.appendTurn('{"i":2}');
+      await sink.appendTurn('{"i":3}');
+
+      expect(
+        File(sink.turnsPath).readAsLinesSync(),
+        ['{"i":1}', '{"i":2}', '{"i":3}'],
+      );
+    });
+
+    test('a fresh sink over an existing file keeps the earlier lines',
+        () async {
+      await FileJournalSink(tmp).appendTurn('{"i":1}');
+      await FileJournalSink(tmp).appendTurn('{"i":2}');
+
+      expect(File('${tmp.path}/turns.jsonl').readAsLinesSync(),
+          ['{"i":1}', '{"i":2}']);
+    });
+
+    test('creates the directory if it does not exist yet', () async {
+      final nested = Directory('${tmp.path}/nested/deeper');
+      final sink = FileJournalSink(nested);
+
+      await sink.appendTurn('{"i":1}');
+
+      expect(File(sink.turnsPath).readAsStringSync(), '{"i":1}\n');
+    });
+
+    test('drives a real Journal end to end', () async {
+      final sink = FileJournalSink(tmp);
+      final journal = Journal(
+        sink: sink,
+        llm: FakeLlm('a pattern line'),
+        turnsPerRollup: 2,
+      );
+
+      await pumpTurns(journal, 2);
+      await journal.rollupSettled;
+
+      expect(File(sink.turnsPath).readAsLinesSync(), hasLength(2));
+      expect(File(sink.insightsPath).readAsLinesSync(), hasLength(1));
+      expect(
+        File(sink.turnsPath).readAsStringSync(),
+        isNot(contains('why is the sky blue')),
+      );
     });
   });
 }
