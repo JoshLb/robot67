@@ -38,8 +38,10 @@ Rules:
 /// pattern line is short; a smuggled verbatim quote is long.
 const int kMaxInsightLineChars = 120;
 
-/// Straight and curly quotes, plus backtick.
-final RegExp _quoteChars = RegExp('["\'''""`]');
+/// Straight and curly quotes, plus backtick. Written as \u escapes on
+/// purpose: the literal characters have been silently lost to encoding
+/// before.
+final RegExp _quoteChars = RegExp("[\"'\u2018\u2019\u201c\u201d`]");
 
 /// Cheap backstop against a model that ignores the "never quote" rule.
 ///

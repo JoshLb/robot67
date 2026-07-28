@@ -13,17 +13,25 @@ void main() {
     });
 
     test('strips straight and curly quote characters', () {
+      // Straight double quotes
       expect(
         sanitizeInsightLine('asked "why is the sky blue" twice'),
         'asked why is the sky blue twice',
       );
+      // Curly double quotes (U+201C U+201D)
       expect(
-        sanitizeInsightLine('"deep sea" came up in three turns'),
+        sanitizeInsightLine('\u201cdeep sea\u201d came up in three turns'),
         'deep sea came up in three turns',
       );
+      // Straight single quotes
       expect(
         sanitizeInsightLine("used the word 'gigantic' a lot"),
         'used the word gigantic a lot',
+      );
+      // Curly single quotes (U+2018 U+2019)
+      expect(
+        sanitizeInsightLine('\u2018gigantic\u2019 in speech'),
+        'used the word gigantic in speech',
       );
     });
 
