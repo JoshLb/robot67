@@ -378,7 +378,7 @@ Expected: "No issues found!"
 - [ ] **Step 6: Commit**
 
 ```bash
-git add lib/journal.dart test/journal_test.dart docs/superpowers/specs/2026-07-27-ws17-feedback-loop-design.md docs/superpowers/plans/2026-07-28-ws17-feedback-loop.md
+git add lib/journal.dart test/journal_test.dart
 git commit -m "feat(journal): rollup prompt, insight sanitizer, and JSONL row encoders"
 ```
 
