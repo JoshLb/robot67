@@ -8,24 +8,26 @@
 
 **Tech Stack:** Flutter/Dart, `flutter_tts`, `http` (streamed requests + `package:http/testing.dart` `MockClient.streaming`), `shared_preferences`, Anthropic Messages API (SSE), Gemini `streamGenerateContent` (SSE).
 
-## ⏸ Execution status (paused 2026-07-27) — where we left off
+## ✅ Execution status (completed 2026-07-28) — all code tasks done
 
-**Branch:** `ws15-streaming-tts-voice-picker`. **Full suite: 78/78 passing** at last commit.
+**Branch:** `ws15-streaming-tts-voice-picker`. **Full suite: 89/89 passing** (78 prior + 11 new). `flutter analyze`: no errors (only the pre-existing `_transcript`/`_response`/deprecated-STT warnings noted below).
 
-**Done (5 of 9 tasks), each committed + reviewed:**
+**Done (9 of 9 tasks), each committed:**
 - ✅ Task 1 — `classifyVoices` + `VoiceOption` (`lib/voice_options.dart`) — commit `884afe0`
 - ✅ Task 2 — voice-settings persistence helpers (`lib/voice_settings.dart`) — commit `0bae5fd`
 - ✅ Task 3 — wire Part A into `lib/main.dart` (real-locale setVoice, local-first `(online)` picker, persistence) — commit `e1334f4`
 - ✅ Task 4 — `AgentEvent`/`TextDelta`/`ToolCallEvent` + default `askStream` on `LlmClient` — commit `5268601`
 - ✅ Task 5 — `ClaudeClient.askStream` SSE streaming — commit `41ca314`
+- ✅ Task 6 — `GeminiClient.askStream` SSE streaming — commit `481aba5`
+- ✅ Task 7 — `SentenceChunker` (`lib/sentence_chunker.dart`) — commit `974fe18`
+- ✅ Task 8 — `Agent67.requestReplyStream` — commit `8977bf1`
+- ✅ Task 9 — wire streaming into `main.dart` `_sendToClaude` (sentence-by-sentence speech, barge-in, tool turns non-streamed) — commit `107b33b`
 
-**Remaining (resume here):**
-- ⬜ Task 6 — `GeminiClient.askStream` SSE streaming (exact analogue of Task 5)
-- ⬜ Task 7 — `SentenceChunker` (`lib/sentence_chunker.dart`)
-- ⬜ Task 8 — `Agent67.requestReplyStream`
-- ⬜ Task 9 — wire streaming into `main.dart` `_sendToClaude` (the integration; no unit test, verify with `flutter analyze` + `flutter test` + manual on-device)
+**Still requires the physical Pixel (deferred — no device in this session):**
+- ⬜ Task 3 Step 7 — manual voice-picker check (local-first ordering, `(online)` tags, selection persists across restart).
+- ⬜ Task 9 Step 6 — manual streaming check (first sentence spoken sooner; music request runs the tool + speaks one templated confirmation; barge-in stops immediately; returns to idle + wake word re-arms).
 
-**Deviation from plan (already applied, carry forward):** Task 4 also switched `ClaudeClient` and `GeminiClient` from `implements LlmClient` to `extends LlmClient` — required for compilation once `LlmClient` gained the concrete default `askStream`. Tasks 6+ rely on this (the `@override askStream` on `GeminiClient` needs it).
+**Deviation from plan (applied in Task 4, carried through):** `ClaudeClient` and `GeminiClient` `implements LlmClient` → `extends LlmClient` — required once `LlmClient` gained the concrete default `askStream`.
 
 **⚠ Working-directory note:** the main repo dir `C:\Users\joshu\projects\robot67` was checked out to a different branch (`ws18-wake-word-model`) by a concurrent session mid-execution. All WS15 work therefore lives on branch `ws15-streaming-tts-voice-picker`, worked via an isolated git worktree at `C:\Users\joshu\projects\robot67-ws15`. **To resume:** use that worktree (or `git worktree add <path> ws15-streaming-tts-voice-picker`), then continue from Task 6. Do NOT `git checkout ws15…` inside the shared main dir while another session may be using it.
 
