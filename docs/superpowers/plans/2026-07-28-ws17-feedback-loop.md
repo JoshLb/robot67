@@ -21,7 +21,7 @@
 - **Pure domain code never imports `package:flutter`.** `lib/journal.dart` may import `dart:io`, `dart:convert`, `dart:async`, `package:path_provider`, and `agent.dart` — but not `package:flutter/*`.
 - **Insight line cap is 120 characters**, measured *after* quote-stripping.
 - **Rollup fires every 10 turns** (`turnsPerRollup` default `10`).
-- Run `flutter test` and `flutter analyze` before every commit; both must be clean.
+- Run `flutter test` and `flutter analyze` before every commit. **`flutter test` must be fully green.** `flutter analyze` has a **pre-existing baseline of 13 issues** on `main` (in `lib/main.dart`, `lib/spotify.dart`, `test/agent_test.dart`, `test/face_test.dart`, `test/spotify_test.dart`) — these are out of scope for WS17. The bar is: **introduce no new analyzer issue, and none in a file you touched.** Do not "fix" the baseline; it is noise for a reviewer trying to see your diff.
 - Follow the repo seam pattern: pure functions and fakeable interfaces, no mocking framework.
 
 ## File structure
@@ -373,7 +373,7 @@ Expected: PASS (all tests in the three groups).
 - [ ] **Step 5: Verify analysis is clean**
 
 Run: `flutter analyze`
-Expected: "No issues found!"
+Expected: no issue naming a file you touched. A pre-existing baseline of 13 issues in other files is expected and must be left alone.
 
 - [ ] **Step 6: Commit**
 
@@ -494,7 +494,7 @@ Expected: PASS — the two new tests plus every pre-existing `agent_test.dart` t
 - [ ] **Step 5: Verify analysis is clean**
 
 Run: `flutter analyze`
-Expected: "No issues found!"
+Expected: no issue naming a file you touched. A pre-existing baseline of 13 issues in other files is expected and must be left alone.
 
 - [ ] **Step 6: Commit**
 
@@ -927,7 +927,7 @@ Expected: PASS — Task 1's groups plus the two new groups.
 - [ ] **Step 5: Verify analysis is clean**
 
 Run: `flutter analyze`
-Expected: "No issues found!"
+Expected: no issue naming a file you touched. A pre-existing baseline of 13 issues in other files is expected and must be left alone.
 
 - [ ] **Step 6: Commit**
 
@@ -1402,7 +1402,7 @@ Expected: PASS — every group, including `THE PRIVACY GUARANTEE` and `NO TRANSC
 - [ ] **Step 5: Verify analysis is clean**
 
 Run: `flutter analyze`
-Expected: "No issues found!"
+Expected: no issue naming a file you touched. A pre-existing baseline of 13 issues in other files is expected and must be left alone.
 
 - [ ] **Step 6: Commit**
 
@@ -1608,7 +1608,7 @@ Expected: PASS — all pre-existing tests plus every `journal_test.dart` group.
 - [ ] **Step 6: Verify analysis is clean**
 
 Run: `flutter analyze`
-Expected: "No issues found!"
+Expected: no issue naming a file you touched. A pre-existing baseline of 13 issues in other files is expected and must be left alone.
 
 - [ ] **Step 7: Commit**
 
@@ -1815,7 +1815,7 @@ Expected: PASS — 65 pre-existing tests plus every WS17 test, 0 failures.
 - [ ] **Step 7: Verify analysis is clean**
 
 Run: `flutter analyze`
-Expected: "No issues found!"
+Expected: no issue naming a file you touched. A pre-existing baseline of 13 issues in other files is expected and must be left alone.
 
 - [ ] **Step 8: Commit**
 
