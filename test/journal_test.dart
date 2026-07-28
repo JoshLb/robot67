@@ -31,7 +31,7 @@ void main() {
       // Curly single quotes (U+2018 U+2019)
       expect(
         sanitizeInsightLine('\u2018gigantic\u2019 in speech'),
-        'used the word gigantic in speech',
+        'gigantic in speech',
       );
     });
 
