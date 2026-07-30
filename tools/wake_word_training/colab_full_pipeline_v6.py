@@ -164,6 +164,7 @@ print("config written: n_samples=%s steps=%s" % (c["n_samples"], c["steps"]))
 # the original byte-for-byte on any doubt. This is observability; it must
 # never be able to cost a run.
 METRICS_PATCH = r'''
+import os
 import py_compile
 import shutil
 
@@ -190,8 +191,13 @@ DUMP = "\n".join([
     '            print("ALL_CHECKPOINT_METRICS_FAILED %r" % (_e,), flush=True)',
 ])
 
-with open(TRAIN) as _f:
-    src = _f.read()
+try:
+    with open(TRAIN) as _f:
+        src = _f.read()
+except Exception as _e:
+    print("METRICS_PATCH_SKIPPED cannot_read_train %r (observability only, run continues)"
+          % (_e,))
+    raise SystemExit(0)
 
 if MARKER in src:
     print("METRICS_PATCH_ALREADY_APPLIED")
@@ -218,14 +224,17 @@ if applied != 1:
           % applied)
     raise SystemExit(0)
 
-shutil.copyfile(TRAIN, BACKUP)
-with open(TRAIN, "w") as _f:
-    _f.write("\n".join(out))
-
 try:
+    shutil.copyfile(TRAIN, BACKUP)
+    with open(TRAIN, "w") as _f:
+        _f.write("\n".join(out))
     py_compile.compile(TRAIN, doraise=True)
 except Exception as _e:
-    shutil.copyfile(BACKUP, TRAIN)
+    if os.path.exists(BACKUP):
+        try:
+            shutil.copyfile(BACKUP, TRAIN)
+        except Exception:
+            pass
     print("METRICS_PATCH_REVERTED %r" % (_e,))
     raise SystemExit(0)
 

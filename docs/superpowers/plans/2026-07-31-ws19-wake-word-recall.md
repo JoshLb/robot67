@@ -271,6 +271,15 @@ FIXTURE_NO_METHOD = textwrap.dedent('''\
             return 1
     ''')
 
+# Module-level (not class-nested) def with a 4-space-indented body. DUMP is
+# always inserted at 8 spaces; here that leaves the following "return" at 4
+# spaces, which does not match any enclosing indentation level, so
+# py_compile raises IndentationError and the revert path must fire.
+FIXTURE_MODULE_LEVEL_BAD_INDENT = textwrap.dedent('''\
+    def _select_best_model(self, x):
+        return x
+    ''')
+
 
 def run_patch(train_src, out_json):
     """Execute METRICS_PATCH against a fixture, returning (stdout, file text)."""
@@ -355,6 +364,36 @@ class TestMetricsPatch(unittest.TestCase):
         out = apply()
         self.assertIn("METRICS_PATCH_ALREADY_APPLIED", out)
         self.assertEqual(open(tmp.name).read(), first)
+
+    def test_missing_train_file_exits_cleanly(self):
+        import contextlib
+        import io
+
+        missing = os.path.join(self.dir, "does_not_exist.py")
+        src = v6.METRICS_PATCH.replace(
+            "/content/openwakeword/openwakeword/train.py", missing)
+        src = src.replace(
+            "/content/my_custom_model/all_checkpoint_metrics.json", self.out)
+        src = src.replace('"/content/my_custom_model"', '"%s"' % self.dir)
+
+        buf = io.StringIO()
+        raised = None
+        with contextlib.redirect_stdout(buf):
+            try:
+                exec(compile(src, "metrics_patch", "exec"), {"__name__": "__main__"})
+            except SystemExit:
+                pass
+            except Exception as e:  # pragma: no cover - failure path under test
+                raised = e
+
+        self.assertIsNone(
+            raised, "METRICS_PATCH raised instead of exiting 0: %r" % (raised,))
+        self.assertIn("METRICS_PATCH_SKIPPED", buf.getvalue())
+
+    def test_compile_failure_reverts_file_byte_for_byte(self):
+        out, patched, _ = run_patch(FIXTURE_MODULE_LEVEL_BAD_INDENT, self.out)
+        self.assertIn("METRICS_PATCH_REVERTED", out)
+        self.assertEqual(patched, FIXTURE_MODULE_LEVEL_BAD_INDENT)
 ```
 
 - [ ] **Step 2: Run test to verify it fails**
@@ -383,6 +422,7 @@ Replace the `METRICS_PATCH` stub in `colab_full_pipeline_v6.py` with:
 # the original byte-for-byte on any doubt. This is observability; it must
 # never be able to cost a run.
 METRICS_PATCH = r'''
+import os
 import py_compile
 import shutil
 
@@ -409,8 +449,13 @@ DUMP = "\n".join([
     '            print("ALL_CHECKPOINT_METRICS_FAILED %r" % (_e,), flush=True)',
 ])
 
-with open(TRAIN) as _f:
-    src = _f.read()
+try:
+    with open(TRAIN) as _f:
+        src = _f.read()
+except Exception as _e:
+    print("METRICS_PATCH_SKIPPED cannot_read_train %r (observability only, run continues)"
+          % (_e,))
+    raise SystemExit(0)
 
 if MARKER in src:
     print("METRICS_PATCH_ALREADY_APPLIED")
@@ -437,14 +482,17 @@ if applied != 1:
           % applied)
     raise SystemExit(0)
 
-shutil.copyfile(TRAIN, BACKUP)
-with open(TRAIN, "w") as _f:
-    _f.write("\n".join(out))
-
 try:
+    shutil.copyfile(TRAIN, BACKUP)
+    with open(TRAIN, "w") as _f:
+        _f.write("\n".join(out))
     py_compile.compile(TRAIN, doraise=True)
 except Exception as _e:
-    shutil.copyfile(BACKUP, TRAIN)
+    if os.path.exists(BACKUP):
+        try:
+            shutil.copyfile(BACKUP, TRAIN)
+        except Exception:
+            pass
     print("METRICS_PATCH_REVERTED %r" % (_e,))
     raise SystemExit(0)
 
