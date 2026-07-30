@@ -46,9 +46,6 @@ import textwrap
 
 
 FIXTURE_SINGLE_LINE = textwrap.dedent('''\
-    import numpy as np
-
-
     class Model:
         def __init__(self):
             self.best_model_scores = [{"val_recall": 0.31, "val_fp_per_hr": 0.2}]
