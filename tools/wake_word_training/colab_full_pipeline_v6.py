@@ -152,10 +152,84 @@ with open("/content/my_model.yaml", "w") as f:
 print("config written: n_samples=%s steps=%s" % (c["n_samples"], c["steps"]))
 '''
 
-# METRICS_PATCH: stub in this task. Tasks 2/3 fill it in with per-checkpoint
-# metrics dumping (see module docstring, METRICS above).
+# --------------------------------------------------- all-checkpoint metrics
+# _select_best_model(max_fp_per_hour=0.5, min_recall=0.20) returns ONE
+# checkpoint, and that bar is permissive enough that which one wins is
+# substantially luck — ww67b produced 0.390 and 0.335 recall at identical
+# settings. Dump the whole candidate set so a single lucky number cannot be
+# read as a result.
+#
+# The upstream clone is --depth 1 off main, so train.py's exact text is not
+# pinned. Anchor on the def line, require exactly one insertion, and restore
+# the original byte-for-byte on any doubt. This is observability; it must
+# never be able to cost a run.
 METRICS_PATCH = r'''
-print("METRICS_PATCH_SKIPPED applied=0")
+import py_compile
+import shutil
+
+TRAIN = "/content/openwakeword/openwakeword/train.py"
+BACKUP = TRAIN + ".ws19.bak"
+MARKER = "# WS19_ALL_CHECKPOINT_METRICS"
+OUTJSON = "/content/my_custom_model/all_checkpoint_metrics.json"
+
+DUMP = "\n".join([
+    "        " + MARKER,
+    "        try:",
+    "            import json as _j, os as _os",
+    '            _os.makedirs("/content/my_custom_model", exist_ok=True)',
+    '            _rows = [dict(_r) for _r in getattr(self, "best_model_scores", [])]',
+    '            _hist = dict(getattr(self, "history", {}))',
+    "            _hist = {_k: list(_v) for _k, _v in _hist.items()}",
+    '            with open("' + OUTJSON + '", "w") as _f:',
+    '                _j.dump({"best_model_scores": _rows, "history": _hist},',
+    "                        _f, default=str)",
+    '            print("ALL_CHECKPOINT_METRICS candidates=%d" % len(_rows), flush=True)',
+    "            for _r in _rows:",
+    '                print("CHECKPOINT " + _j.dumps(_r, default=str), flush=True)',
+    "        except Exception as _e:",
+    '            print("ALL_CHECKPOINT_METRICS_FAILED %r" % (_e,), flush=True)',
+])
+
+with open(TRAIN) as _f:
+    src = _f.read()
+
+if MARKER in src:
+    print("METRICS_PATCH_ALREADY_APPLIED")
+    raise SystemExit(0)
+
+lines = src.split("\n")
+out = []
+i = 0
+applied = 0
+while i < len(lines):
+    out.append(lines[i])
+    if lines[i].lstrip().startswith("def _select_best_model(self"):
+        # The signature may wrap over several lines; walk to its closing "):"
+        # so the insert lands in the body, not inside the parameter list.
+        while i < len(lines) - 1 and not lines[i].rstrip().endswith("):"):
+            i += 1
+            out.append(lines[i])
+        out.append(DUMP)
+        applied += 1
+    i += 1
+
+if applied != 1:
+    print("METRICS_PATCH_SKIPPED applied=%d (observability only, run continues)"
+          % applied)
+    raise SystemExit(0)
+
+shutil.copyfile(TRAIN, BACKUP)
+with open(TRAIN, "w") as _f:
+    _f.write("\n".join(out))
+
+try:
+    py_compile.compile(TRAIN, doraise=True)
+except Exception as _e:
+    shutil.copyfile(BACKUP, TRAIN)
+    print("METRICS_PATCH_REVERTED %r" % (_e,))
+    raise SystemExit(0)
+
+print("METRICS_PATCH_OK")
 '''
 
 # ------------------------------------------------------- FIX 9: embed weights
