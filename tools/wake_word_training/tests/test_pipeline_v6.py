@@ -200,5 +200,54 @@ class TestMetricsPatch(unittest.TestCase):
         self.assertEqual(patched, FIXTURE_MODULE_LEVEL_BAD_INDENT)
 
 
+CLIP_BYTES = 1539662762
+
+
+class TestPipelineRestoreStage(unittest.TestCase):
+    def test_generation_stage_is_gone(self):
+        # The whole point of v6: do not regenerate what ww67g already made.
+        self.assertNotIn("--generate_clips", v6.PIPELINE)
+
+    def test_does_not_restage_clips(self):
+        # v5 tarred+split the clips after generation. We already hold them.
+        self.assertNotIn("split -b 200M", v6.PIPELINE)
+
+    def test_restores_from_uploaded_parts(self):
+        self.assertIn(
+            "cat /content/clips.part.* | tar -C /content/my_custom_model -xzf -",
+            v6.PIPELINE)
+
+    def test_waits_for_upload_sentinel_before_restoring(self):
+        # Upload runs concurrently with setup/prep, so the pipeline must block
+        # on the sentinel rather than race the uploader.
+        wait = v6.PIPELINE.index("/content/.clips_uploaded")
+        restore = v6.PIPELINE.index("tar -C /content/my_custom_model -xzf -")
+        self.assertLess(wait, restore)
+
+    def test_asserts_exact_clip_byte_total(self):
+        # A truncated upload must fail loudly here, not silently train on
+        # half the corpus.
+        self.assertIn(str(CLIP_BYTES), v6.PIPELINE)
+
+    def test_stage_ordering(self):
+        order = ["PIPELINE_SETUP_DONE", "audio_prep.py", "write_config.py",
+                 "patch_metrics.py", "CLIPS_RESTORED", "--augment_clips",
+                 "FEATURES_READY", "--train_model", "embed_weights.py"]
+        positions = [v6.PIPELINE.index(marker) for marker in order]
+        self.assertEqual(positions, sorted(positions))
+
+    def test_metrics_patch_runs_after_editable_install(self):
+        # pip install -e must land first or the patch edits a file that is
+        # then shadowed by the installed copy.
+        self.assertLess(v6.PIPELINE.index("pip install -q -e ./openwakeword"),
+                        v6.PIPELINE.index("patch_metrics.py"))
+
+    def test_retains_v5_fixes(self):
+        for fix in ["onnxscript", "OWW_COMPAT_SHIM", "weights_only=False",
+                    "espeak-ng", "numpy==2.0.2",
+                    "piper-sample-generator-dscripka"]:
+            self.assertIn(fix, v6.PIPELINE, "lost v5 fix: %s" % fix)
+
+
 if __name__ == "__main__":
     unittest.main()
