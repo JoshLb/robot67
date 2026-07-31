@@ -7,9 +7,8 @@
 # after one part costs a setup stage; finding out at minute 35 costs the run.
 #
 # Runs CONCURRENTLY with the pipeline's setup + audio-prep (~10 min), which is
-# what makes the upload close to free. The pipeline blocks on the sentinel
-# file below (written last, after every clips.part.* upload), so the race
-# is safe.
+# what makes the upload close to free. The pipeline blocks on the
+# /content/.clips_uploaded sentinel, written last, so the race is safe.
 set -uo pipefail
 
 COLAB="${COLAB:-$HOME/.local/bin/colab}"
@@ -34,9 +33,19 @@ fi
 FIRST=$(echo "$PARTS" | head -1)
 BYTES0=$(stat -c %s "$FIRST")
 
+# DRY_RUN-only test seams. FAKE_PART0_SECONDS substitutes a measured upload
+# time for the guard; FAKE_FAIL_ON names one part that should report failure
+# mid-upload. Both live entirely inside the DRY_RUN branch below so neither
+# can affect a real run: an operator who has one exported from a prior test
+# invocation and then runs this for real must get the real $COLAB call, not
+# a silently-substituted result.
 upload_one() {
   local local_path="$1" remote_path="$2"
   if [ -n "${DRY_RUN:-}" ]; then
+    if [ -n "${FAKE_FAIL_ON:-}" ] && [ "$(basename "$local_path")" = "$FAKE_FAIL_ON" ]; then
+      echo "  DRY_RUN would upload $(basename "$local_path") -> $remote_path (FAKE_FAIL_ON)"
+      return 1
+    fi
     echo "  DRY_RUN would upload $(basename "$local_path") -> $remote_path"
     return 0
   fi
@@ -49,7 +58,7 @@ upload_one "$FIRST" "/content/$(basename "$FIRST")" || {
   echo "UPLOAD_FAILED $(basename "$FIRST")"
   exit 2
 }
-if [ -n "${FAKE_PART0_SECONDS:-}" ]; then
+if [ -n "${DRY_RUN:-}" ] && [ -n "${FAKE_PART0_SECONDS:-}" ]; then
   ELAPSED="$FAKE_PART0_SECONDS"
 else
   ELAPSED=$(( $(date +%s) - START ))
@@ -81,4 +90,8 @@ upload_one "$SENTINEL" "/content/.clips_uploaded" || {
   exit 2
 }
 rm -f "$SENTINEL"
-echo "UPLOAD_COMPLETE parts=$(echo "$PARTS" | wc -l) bytes=$TOTAL_BYTES"
+if [ -n "${DRY_RUN:-}" ]; then
+  echo "UPLOAD_COMPLETE (DRY RUN) parts=$(echo "$PARTS" | wc -l) bytes=$TOTAL_BYTES"
+else
+  echo "UPLOAD_COMPLETE parts=$(echo "$PARTS" | wc -l) bytes=$TOTAL_BYTES"
+fi

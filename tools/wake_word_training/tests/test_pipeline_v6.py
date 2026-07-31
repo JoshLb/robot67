@@ -271,10 +271,48 @@ class TestPipelineRestoreStage(unittest.TestCase):
             self.assertIn(fix, v6.PIPELINE, "lost v5 fix: %s" % fix)
 
 
+import shutil
 import subprocess
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UPLOADER = os.path.join(HERE, "upload_clips.sh")
+
+# The one machine this has been verified against; tests that need the real
+# 1.5GB corpus skip (not fail) elsewhere. See make_sparse_clipdir() below for
+# the hermetic equivalent every other checkout actually runs.
+REAL_CLIPDIR = "/mnt/c/Users/joshu/ww67-clips"
+
+# Mirrors the real banked clips' sizes exactly (parts 00-06 at 200MiB,
+# part 07 at the remainder) so the guard's byte-total check and the
+# projection arithmetic exercise the real numbers without the real bytes.
+PART_SIZES = [209715200] * 7 + [71656362]
+FIXTURE_TOTAL_BYTES = sum(PART_SIZES)  # 1539662762 == EXPECT_BYTES in the script
+
+
+def make_sparse_clipdir():
+    """Build a temp dir of 8 sparse clips.part.NN files summing to exactly
+    EXPECT_BYTES. `truncate -s` creates them as holes, not real allocated
+    bytes, so this costs no meaningful disk regardless of the 1.5GB logical
+    size, while `cat | wc -c` and `stat -c %s` still see the real sizes."""
+    d = tempfile.mkdtemp()
+    for i, size in enumerate(PART_SIZES):
+        path = os.path.join(d, "clips.part.%02d" % i)
+        subprocess.run(["truncate", "-s", str(size), path], check=True)
+    return d
+
+
+def make_stub_colab():
+    """A fake $COLAB binary that succeeds instantly for any invocation, so a
+    non-DRY_RUN run can complete end to end without real network access or a
+    real Colab session. Used to prove FAKE_PART0_SECONDS has zero effect
+    outside DRY_RUN: instant success means the guard's real wall-clock
+    ELAPSED is ~0-1s no matter what FAKE_PART0_SECONDS claims."""
+    fd, path = tempfile.mkstemp()
+    os.close(fd)
+    with open(path, "w") as f:
+        f.write("#!/bin/bash\nexit 0\n")
+    os.chmod(path, 0o755)
+    return path
 
 
 class TestUploader(unittest.TestCase):
@@ -282,31 +320,133 @@ class TestUploader(unittest.TestCase):
         self.assertTrue(os.path.exists(UPLOADER))
         subprocess.run(["bash", "-n", UPLOADER], check=True)
 
+    @unittest.skipUnless(os.path.isdir(REAL_CLIPDIR),
+                          "real banked clips not present on this machine")
     def test_dry_run_aborts_when_projection_exceeds_limit(self):
         env = dict(os.environ,
                    DRY_RUN="1",
                    FAKE_PART0_SECONDS="300",   # 300s for 200MB of 1.54GB
-                   CLIPDIR="/mnt/c/Users/joshu/ww67-clips",
+                   CLIPDIR=REAL_CLIPDIR,
                    MAX_TOTAL_SECONDS="1200")
         r = subprocess.run(["bash", UPLOADER], env=env,
                            capture_output=True, text=True)
         self.assertIn("UPLOAD_GUARD_ABORT", r.stdout)
         self.assertEqual(r.returncode, 3)
 
+    @unittest.skipUnless(os.path.isdir(REAL_CLIPDIR),
+                          "real banked clips not present on this machine")
     def test_dry_run_proceeds_when_projection_is_within_limit(self):
         env = dict(os.environ,
                    DRY_RUN="1",
                    FAKE_PART0_SECONDS="60",
-                   CLIPDIR="/mnt/c/Users/joshu/ww67-clips",
+                   CLIPDIR=REAL_CLIPDIR,
                    MAX_TOTAL_SECONDS="1200")
         r = subprocess.run(["bash", UPLOADER], env=env,
                            capture_output=True, text=True)
-        self.assertIn("UPLOAD_COMPLETE", r.stdout)
+        self.assertIn("UPLOAD_COMPLETE (DRY RUN)", r.stdout)
         self.assertEqual(r.returncode, 0)
 
-    def test_sentinel_is_written_last(self):
-        src = open(UPLOADER).read()
-        self.assertLess(src.index("clips.part."), src.index(".clips_uploaded"))
+    def test_hermetic_guard_aborts_when_projection_exceeds_limit(self):
+        d = make_sparse_clipdir()
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        env = dict(os.environ,
+                   DRY_RUN="1",
+                   FAKE_PART0_SECONDS="300",
+                   CLIPDIR=d,
+                   MAX_TOTAL_SECONDS="1200")
+        r = subprocess.run(["bash", UPLOADER], env=env,
+                           capture_output=True, text=True)
+        # 300s for the first 209715200-byte part, projected across
+        # FIXTURE_TOTAL_BYTES: 300 * 1539662762 // 209715200 == 2202s.
+        self.assertIn(
+            "UPLOAD_GUARD part0=300s projected_total=2202s limit=1200s",
+            r.stdout)
+        self.assertIn("UPLOAD_GUARD_ABORT", r.stdout)
+        self.assertEqual(r.returncode, 3)
+
+    def test_hermetic_guard_proceeds_when_projection_is_within_limit(self):
+        d = make_sparse_clipdir()
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        env = dict(os.environ,
+                   DRY_RUN="1",
+                   FAKE_PART0_SECONDS="60",
+                   CLIPDIR=d,
+                   MAX_TOTAL_SECONDS="1200")
+        r = subprocess.run(["bash", UPLOADER], env=env,
+                           capture_output=True, text=True)
+        # 60 * 1539662762 // 209715200 == 440s.
+        self.assertIn(
+            "UPLOAD_GUARD part0=60s projected_total=440s limit=1200s",
+            r.stdout)
+        self.assertIn("UPLOAD_COMPLETE (DRY RUN)", r.stdout)
+        self.assertEqual(r.returncode, 0)
+
+    def test_mid_loop_failure_yields_no_sentinel(self):
+        # The catastrophic case the old (structurally inert) test claimed to
+        # cover: a part fails partway through and the sentinel must never be
+        # written. Exercised for real by making one specific part fail.
+        d = make_sparse_clipdir()
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        env = dict(os.environ,
+                   DRY_RUN="1",
+                   FAKE_PART0_SECONDS="60",
+                   FAKE_FAIL_ON="clips.part.03",
+                   CLIPDIR=d,
+                   MAX_TOTAL_SECONDS="1200")
+        r = subprocess.run(["bash", UPLOADER], env=env,
+                           capture_output=True, text=True)
+        self.assertIn("UPLOAD_FAILED clips.part.03", r.stdout)
+        self.assertEqual(r.returncode, 2)
+        self.assertNotIn(".clips_uploaded", r.stdout)
+
+    def test_sentinel_uploaded_last_by_execution_order(self):
+        # Execution order, not source order: the sentinel's own upload call
+        # must be the LAST "would upload" line to appear, after all eight
+        # parts, regardless of how the script's source text is arranged.
+        d = make_sparse_clipdir()
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        env = dict(os.environ,
+                   DRY_RUN="1",
+                   FAKE_PART0_SECONDS="60",
+                   CLIPDIR=d,
+                   MAX_TOTAL_SECONDS="1200")
+        r = subprocess.run(["bash", UPLOADER], env=env,
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0)
+        upload_lines = [line for line in r.stdout.splitlines()
+                        if "would upload" in line]
+        self.assertEqual(len(upload_lines), 9)  # 8 parts + sentinel
+        self.assertIn(".clips_uploaded", upload_lines[-1])
+        for line in upload_lines[:-1]:
+            self.assertNotIn(".clips_uploaded", line)
+
+    def test_fake_part0_seconds_is_gated_behind_dry_run(self):
+        # An operator who exported FAKE_PART0_SECONDS once (e.g. copy-pasting
+        # a test invocation) and then runs the real uploader in the same
+        # shell must NOT get a silently-substituted guard measurement -- that
+        # is the guard failing open on the one real measurement it exists to
+        # make. A stub $COLAB that succeeds instantly lets a non-DRY_RUN run
+        # complete without real network access; FAKE_PART0_SECONDS is set to
+        # 9999s, which would blow MAX_TOTAL_SECONDS if it leaked through. If
+        # the gate holds, the real (near-instant) wall-clock time is used
+        # instead, the guard sees a tiny projection, and the run completes
+        # normally -- proving the fake value had no effect outside DRY_RUN.
+        d = make_sparse_clipdir()
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        colab = make_stub_colab()
+        self.addCleanup(os.remove, colab)
+        env = dict(os.environ,
+                   FAKE_PART0_SECONDS="9999",
+                   CLIPDIR=d,
+                   MAX_TOTAL_SECONDS="1200",
+                   COLAB=colab)
+        env.pop("DRY_RUN", None)
+        r = subprocess.run(["bash", UPLOADER], env=env,
+                           capture_output=True, text=True)
+        self.assertNotIn("UPLOAD_GUARD_ABORT", r.stdout)
+        self.assertIn("UPLOAD_COMPLETE", r.stdout)
+        self.assertNotIn("(DRY RUN)", r.stdout)
+        self.assertEqual(r.returncode, 0)
 
 
 if __name__ == "__main__":
