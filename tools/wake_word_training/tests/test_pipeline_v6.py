@@ -219,15 +219,37 @@ class TestPipelineRestoreStage(unittest.TestCase):
 
     def test_waits_for_upload_sentinel_before_restoring(self):
         # Upload runs concurrently with setup/prep, so the pipeline must block
-        # on the sentinel rather than race the uploader.
-        wait = v6.PIPELINE.index("/content/.clips_uploaded")
-        restore = v6.PIPELINE.index("tar -C /content/my_custom_model -xzf -")
+        # on the sentinel rather than race the uploader. Assert on the actual
+        # test that gates the wait loop, not merely the sentinel path's first
+        # textual occurrence (which is the explanatory comment above it).
+        wait = v6.PIPELINE.index("[ -f /content/.clips_uploaded ]")
+        restore = v6.PIPELINE.index("cat /content/clips.part.*")
         self.assertLess(wait, restore)
 
-    def test_asserts_exact_clip_byte_total(self):
+    def test_byte_total_mismatch_aborts_before_unpack(self):
         # A truncated upload must fail loudly here, not silently train on
-        # half the corpus.
-        self.assertIn(str(CLIP_BYTES), v6.PIPELINE)
+        # half the corpus. Assert the comparison itself exists, precedes the
+        # unpack, and that a mismatch exits non-zero -- not merely that the
+        # byte count appears somewhere in the script.
+        guard = v6.PIPELINE.index('[ "$TOTAL" -ne 1539662762 ]')
+        self.assertLess(guard,
+                        v6.PIPELINE.index("tar -C /content/my_custom_model -xzf -"))
+        self.assertIn("exit 10", v6.PIPELINE)
+
+    def test_unpack_failure_is_not_discarded(self):
+        # tar's exit status is the only content-integrity check on the VM
+        # (the byte-total check only verifies length). It must be captured
+        # into a variable and checked, not printed via a bare $? and dropped
+        # -- otherwise a mid-archive extraction failure still reaches
+        # CLIPS_RESTORED and augments a truncated corpus.
+        capture = v6.PIPELINE.index("UNPACK_RC=$?")
+        restore_line = v6.PIPELINE.index('echo "RESTORE_UNPACK rc=$UNPACK_RC"')
+        guard = v6.PIPELINE.index('[ "$UNPACK_RC" -ne 0 ]')
+        restored = v6.PIPELINE.index("CLIPS_RESTORED")
+        self.assertLess(capture, restore_line)
+        self.assertLess(restore_line, guard)
+        self.assertLess(guard, restored)
+        self.assertIn("exit 12", v6.PIPELINE)
 
     def test_stage_ordering(self):
         order = ["PIPELINE_SETUP_DONE", "audio_prep.py", "write_config.py",

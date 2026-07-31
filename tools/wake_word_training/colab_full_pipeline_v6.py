@@ -387,6 +387,7 @@ fi
 
 TOTAL=$(cat /content/clips.part.* | wc -c)
 echo "RESTORE_INPUT_BYTES $TOTAL (expect 1539662762)"
+case "$TOTAL" in ''|*[!0-9]*) echo "CLIPS_BYTES_UNREADABLE got=[$TOTAL]"; exit 10;; esac
 if [ "$TOTAL" -ne 1539662762 ]; then
   echo "CLIPS_BYTES_MISMATCH got=$TOTAL want=1539662762"
   exit 10
@@ -394,7 +395,12 @@ fi
 
 mkdir -p /content/my_custom_model
 cat /content/clips.part.* | tar -C /content/my_custom_model -xzf -
-echo "RESTORE_UNPACK rc=$?"
+UNPACK_RC=$?
+echo "RESTORE_UNPACK rc=$UNPACK_RC"
+if [ "$UNPACK_RC" -ne 0 ]; then
+  echo "CLIPS_UNPACK_FAILED rc=$UNPACK_RC"
+  exit 12
+fi
 
 for d in positive_train positive_test negative_train negative_test; do
   n=$(ls /content/my_custom_model/hey_six_seven/$d 2>/dev/null | wc -l)
