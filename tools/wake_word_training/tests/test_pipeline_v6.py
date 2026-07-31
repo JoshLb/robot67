@@ -271,5 +271,43 @@ class TestPipelineRestoreStage(unittest.TestCase):
             self.assertIn(fix, v6.PIPELINE, "lost v5 fix: %s" % fix)
 
 
+import subprocess
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+UPLOADER = os.path.join(HERE, "upload_clips.sh")
+
+
+class TestUploader(unittest.TestCase):
+    def test_script_exists_and_is_valid_bash(self):
+        self.assertTrue(os.path.exists(UPLOADER))
+        subprocess.run(["bash", "-n", UPLOADER], check=True)
+
+    def test_dry_run_aborts_when_projection_exceeds_limit(self):
+        env = dict(os.environ,
+                   DRY_RUN="1",
+                   FAKE_PART0_SECONDS="300",   # 300s for 200MB of 1.54GB
+                   CLIPDIR="/mnt/c/Users/joshu/ww67-clips",
+                   MAX_TOTAL_SECONDS="1200")
+        r = subprocess.run(["bash", UPLOADER], env=env,
+                           capture_output=True, text=True)
+        self.assertIn("UPLOAD_GUARD_ABORT", r.stdout)
+        self.assertEqual(r.returncode, 3)
+
+    def test_dry_run_proceeds_when_projection_is_within_limit(self):
+        env = dict(os.environ,
+                   DRY_RUN="1",
+                   FAKE_PART0_SECONDS="60",
+                   CLIPDIR="/mnt/c/Users/joshu/ww67-clips",
+                   MAX_TOTAL_SECONDS="1200")
+        r = subprocess.run(["bash", UPLOADER], env=env,
+                           capture_output=True, text=True)
+        self.assertIn("UPLOAD_COMPLETE", r.stdout)
+        self.assertEqual(r.returncode, 0)
+
+    def test_sentinel_is_written_last(self):
+        src = open(UPLOADER).read()
+        self.assertLess(src.index("clips.part."), src.index(".clips_uploaded"))
+
+
 if __name__ == "__main__":
     unittest.main()
