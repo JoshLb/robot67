@@ -1176,6 +1176,67 @@ pipeline log as the unconditional fallback for checkpoint metrics."
 
 ---
 
+## ⏸ HANDOVER — execution stops here (2026-08-02)
+
+**Tasks 1–5 are complete, tested, and merged as tooling. Tasks 6–9 have never
+run. No `ww67h` session has ever been allocated.**
+
+### What is actually shipping right now
+
+`assets/wake_word/hey_67.onnx` (214,400 bytes, commit `185fa36`) is the
+**`ww67b`** model — `n_samples=5000`, the 4/10 hand test, empty middle band.
+It is untouched by this branch. **Nothing in Tasks 1–5 changes the model**;
+they only make a retrain cheap enough to survive. No run at `n_samples=20000`
+has ever completed training — see §4 of `ws18-model-training-findings.md` for
+how `ww67c`/`e`/`f`/`g` each died.
+
+So WS18 §7's open question — *does 20,000 samples fix recall?* — is still open.
+This branch bought the ability to answer it in ~45 minutes instead of ~110.
+
+### Pre-flight, verified green 2026-08-02
+
+| Check | Result |
+|---|---|
+| `python3 -m unittest discover -s tests` | 45/45 pass |
+| `colab sessions` | no active sessions |
+| `cat /mnt/c/Users/joshu/ww67-clips/clips.part.* \| wc -c` | `1539662762` ✓ |
+| `adb devices` | Pixel `3A021JEHN05369` present |
+
+Re-run all four before resuming — the clip bank especially. Everything below
+assumes that byte total is still exact.
+
+### To resume
+
+Start at **Task 6, Step 2** (`colab new -s ww67h --gpu T4`) and run straight
+through Task 9. Nothing needs to be re-done, and nothing needs to be re-decided
+— the bar in §4.1 and the decision table in Task 7 Step 5 were both committed
+before any result existed, which is the only reason they are worth anything.
+
+Two things that are easy to get wrong on a cold start:
+
+- **The upload must be launched in parallel with the pipeline (Step 4), not
+  after it.** That overlap is the entire ~45 min budget. Run serially and you
+  are back above the ~60 min reclaim line that killed `ww67f`.
+- **Do not stop the VM when the pipeline finishes.** Global Constraint 5: it
+  stays alive until the model has loaded on the actual Pixel. `onnx.load()` on
+  the VM passed for `ww67b`, and that model was a 13 KB graph that died on the
+  phone.
+
+### Do not delete the banked clips
+
+`C:\Users\joshu\ww67-clips\` — 1.54 GB, 8 parts, `ww67g`'s generation output.
+They are what makes the resumed run cheap. Task 9 governs deletion, and even
+then they are kept if the `<12/20` row applies.
+
+### Deferred beyond the plan as written
+
+`upload_clips.sh` deliberately does **not** implement the Drive-mount fallback.
+If `UPLOAD_GUARD_ABORT` fires, stop the session and report the measured rate —
+changing the auth model mid-run is its own decision (spec §3), not an
+improvisation.
+
+---
+
 ### Task 6: Execute the run
 
 **Files:** none — this is the operational task. Nothing is committed here.

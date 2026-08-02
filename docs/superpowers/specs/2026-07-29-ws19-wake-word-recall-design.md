@@ -1,7 +1,10 @@
 # WS19: improving "hey six seven" wake-word recall
 
 **Date:** 2026-07-29
-**Status:** Design, approved — not yet planned or implemented
+**Status:** Tooling implemented (plan Tasks 1–5); **the retrain has not been run**.
+The shipped model is still `ww67b` at `n_samples=5000` (4/10 recall) and §6's
+first open question is still open. Resume at Task 6 Step 2 — see the HANDOVER
+section in `docs/superpowers/plans/2026-07-31-ws19-wake-word-recall.md`.
 **Relates to:** WS12 (wake word), WS18 (`docs/superpowers/plans/ws18-model-training-findings.md`)
 **Depends on:** PR #3 (`ws18-training-pipeline`) — this builds `colab_full_pipeline_v6.py`
 on top of v5, which is not yet on `main`
