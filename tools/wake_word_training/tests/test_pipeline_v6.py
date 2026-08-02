@@ -449,5 +449,293 @@ class TestUploader(unittest.TestCase):
         self.assertEqual(r.returncode, 0)
 
 
+WATCHER = os.path.join(HERE, "watch_and_download.sh")
+
+
+class TestWatcher(unittest.TestCase):
+    def setUp(self):
+        self.src = open(WATCHER).read()
+
+    def test_valid_bash(self):
+        subprocess.run(["bash", "-n", WATCHER], check=True)
+
+    def test_no_dead_session_or_path_hardcoded(self):
+        self.assertNotIn("SESS=ww67g", self.src)
+        self.assertNotIn("dd162a7a", self.src)
+
+    def test_session_and_scratch_are_overridable(self):
+        self.assertIn('SESS="${SESS:-ww67h}"', self.src)
+        self.assertIn("SCRATCH=\"${SCRATCH:-", self.src)
+
+    def test_stages_pipeline_log(self):
+        # Unconditional fallback for checkpoint metrics if the patch declines.
+        self.assertIn("pipeline.log", self.src)
+
+    def test_keeps_all_three_model_assertions(self):
+        # WS18 §3: a 13KB graph with a sidecar passes onnx.load on the VM and
+        # dies on the phone. Never relax these.
+        self.assertIn("onnx.data", self.src)
+        self.assertIn("50000", self.src)
+        self.assertIn("EMBED_FAILED", self.src)
+
+
+# ---------------------------------------------------------------------------
+# Behavioral watcher tests: drive watch_and_download.sh for real against a
+# stub $COLAB, rather than asserting on its source text. A stub lets a single
+# poll exercise the actual bash control flow (grep matches on $OUT, exit
+# codes, what gets logged) without a live Colab session.
+# ---------------------------------------------------------------------------
+
+PROBE = os.path.join(HERE, "check_onnx.py")
+
+
+def make_watcher_stub_colab(probe_output, model_bytes=None):
+    """A fake $COLAB for watch_and_download.sh.
+
+    Distinct from TestUploader's make_stub_colab() above: that one is a
+    do-nothing binary for upload_clips.sh, this one has to answer both `exec`
+    and `download` for the watcher. Same name in one module would shadow.
+
+    `exec ...` prints probe_output (what a real poll of check_onnx.py would
+    have produced). `download -s SESS remote local` writes `local`:
+    - if `remote` names the embedded model and model_bytes is given, those
+      bytes (so the model-verification assertions have real content to run
+      against);
+    - otherwise a small placeholder, standing in for metrics.json/pipeline.log.
+
+    model_bytes goes to a side file the stub copies, not inlined into the
+    script — 60 KB of arbitrary bytes has no safe shell-literal spelling.
+    """
+    fd, path = tempfile.mkstemp()
+    os.close(fd)
+    lines = ["#!/bin/bash", 'if [ "$1" = "exec" ]; then', "  cat <<'PROBE_EOF'",
+              probe_output, "PROBE_EOF", "elif [ \"$1\" = \"download\" ]; then",
+              '  dest="${@: -1}"', '  remote="${@: -2:1}"']
+    if model_bytes is not None:
+        fd, model_src = tempfile.mkstemp()
+        with os.fdopen(fd, "wb") as f:
+            f.write(model_bytes)
+        lines += [
+            '  case "$remote" in',
+            "    */hey_67_embedded.onnx)",
+            '      cp "%s" "$dest"' % model_src,
+            "      ;;",
+            "    *)",
+            '      echo stub > "$dest"',
+            "      ;;",
+            "  esac",
+        ]
+    else:
+        lines += ['  echo stub > "$dest"']
+    lines += ["fi"]
+    with open(path, "w") as f:
+        f.write("\n".join(lines) + "\n")
+    os.chmod(path, 0o755)
+    return path
+
+
+def run_watcher(probe_output, model_bytes=None, extra_env=None, timeout=15):
+    scratch = tempfile.mkdtemp()
+    dest_dir = tempfile.mkdtemp()
+    colab = make_watcher_stub_colab(probe_output, model_bytes=model_bytes)
+    dest = os.path.join(dest_dir, "hey_67.onnx")
+    env = dict(os.environ, COLAB=colab, SESS="wwtest", SCRATCH=scratch,
+               DEST=dest)
+    if extra_env:
+        env.update(extra_env)
+    r = subprocess.run(["bash", WATCHER], env=env, capture_output=True,
+                        text=True, timeout=timeout)
+    log_path = os.path.join(scratch, "dl67_out.log")
+    log = open(log_path).read() if os.path.exists(log_path) else ""
+    return r, scratch, dest, log
+
+
+class TestWatcherHardAborts(unittest.TestCase):
+    """Task-3 finding: main() launches pipeline.sh via `setsid nohup … &` and
+    never waits, so its exit codes are invisible. These log markers are the
+    only failure channel; the watcher must detect them and exit fast rather
+    than polling out the full 140-poll timeout on a dead run."""
+
+    def test_clips_upload_timeout_aborts_promptly(self):
+        r, _, dest, log = run_watcher("CLIPS_UPLOAD_TIMEOUT after 30 min")
+        self.assertEqual(r.returncode, 9)
+        self.assertIn("CLIPS_UPLOAD_TIMEOUT", log)
+        self.assertFalse(os.path.exists(dest))
+
+    def test_clips_bytes_mismatch_aborts_promptly(self):
+        r, _, dest, log = run_watcher(
+            "CLIPS_BYTES_MISMATCH got=100 want=1539662762")
+        self.assertEqual(r.returncode, 10)
+        self.assertIn("CLIPS_BYTES_MISMATCH", log)
+        self.assertFalse(os.path.exists(dest))
+
+    def test_clips_bytes_unreadable_aborts_promptly(self):
+        r, _, dest, log = run_watcher("CLIPS_BYTES_UNREADABLE got=[]")
+        self.assertEqual(r.returncode, 10)
+        self.assertIn("CLIPS_BYTES_UNREADABLE", log)
+        self.assertFalse(os.path.exists(dest))
+
+    def test_restore_too_few_positives_aborts_promptly(self):
+        r, _, dest, log = run_watcher("RESTORE_TOO_FEW_POSITIVES 500")
+        self.assertEqual(r.returncode, 11)
+        self.assertIn("RESTORE_TOO_FEW_POSITIVES", log)
+        self.assertFalse(os.path.exists(dest))
+
+    def test_clips_unpack_failed_aborts_promptly(self):
+        r, _, dest, log = run_watcher("CLIPS_UNPACK_FAILED rc=2")
+        self.assertEqual(r.returncode, 12)
+        self.assertIn("CLIPS_UNPACK_FAILED", log)
+        self.assertFalse(os.path.exists(dest))
+
+    def test_each_abort_gets_a_distinct_logged_marker(self):
+        # Guards against a lazy implementation that greps one abort marker
+        # and reuses its exit code/log line for all of them.
+        seen = {}
+        for marker, code in [
+            ("CLIPS_UPLOAD_TIMEOUT after 30 min", 9),
+            ("CLIPS_BYTES_MISMATCH got=1 want=2", 10),
+            ("RESTORE_TOO_FEW_POSITIVES 1", 11),
+            ("CLIPS_UNPACK_FAILED rc=1", 12),
+        ]:
+            r, _, _, log = run_watcher(marker)
+            seen[marker] = (r.returncode, log)
+            self.assertEqual(r.returncode, code)
+        # Every marker string must appear only in its own run's log, not
+        # bleed into the others (proves distinct fixtures, not a shared fluke).
+        for marker, (_, log) in seen.items():
+            other_markers = [m for m in seen if m != marker]
+            for other in other_markers:
+                self.assertNotIn(other.split()[0], log)
+
+    def test_session_lost_still_takes_priority_and_still_works(self):
+        # Regression guard: the new abort-detection loop is inserted right
+        # after this existing check. Make sure it still fires.
+        r, _, dest, log = run_watcher("session ww67x not found")
+        self.assertEqual(r.returncode, 8)
+        self.assertIn("DL67_SESSION_LOST", log)
+        self.assertFalse(os.path.exists(dest))
+
+
+class TestWatcherRescue2b(unittest.TestCase):
+    def test_stages_metrics_and_pipeline_log_when_training_done(self):
+        model = b"A" * 60000  # >= 50000, no "onnx.data" substring
+        out = "PIPELINE_TRAIN_DONE rc=1\nEMBEDDED_READY 60000"
+        r, scratch, dest, log = run_watcher(out, model_bytes=model)
+        self.assertEqual(r.returncode, 0)
+        self.assertTrue(os.path.exists(dest))
+        self.assertIn("staged metrics+log", log)
+        self.assertTrue(
+            os.path.exists(os.path.join(scratch, "all_checkpoint_metrics.json")))
+        self.assertTrue(os.path.exists(os.path.join(scratch, "pipeline.log")))
+
+    def test_does_not_stage_metrics_before_training_done(self):
+        # No PIPELINE_TRAIN_DONE yet -> no metrics/log download attempt.
+        # Force a fast exit via the (unrelated) session-lost path so the test
+        # doesn't sit through the 45s poll interval.
+        out = "FEATURES_READY\nsession wwtest not found"
+        r, scratch, dest, log = run_watcher(out)
+        self.assertEqual(r.returncode, 8)
+        self.assertNotIn("staged metrics+log", log)
+        self.assertFalse(
+            os.path.exists(os.path.join(scratch, "all_checkpoint_metrics.json")))
+
+
+class TestWatcherProbePath(unittest.TestCase):
+    def test_probe_is_the_committed_copy_not_a_scratch_path(self):
+        # The old scratch dir (dd162a7a-…) is dead; the probe watcher runs
+        # against Colab must be the copy checked into this directory, not a
+        # path under any $SCRATCH.
+        self.assertTrue(os.path.exists(PROBE))
+
+        capture_dir = tempfile.mkdtemp()
+        capture = os.path.join(capture_dir, "args")
+        fd, colab = tempfile.mkstemp()
+        os.close(fd)
+        with open(colab, "w") as f:
+            f.write(
+                "#!/bin/bash\n"
+                'if [ "$1" = "exec" ]; then\n'
+                '  echo "$@" > "%s"\n'
+                '  echo "session wwtest not found"\n'
+                "fi\n" % capture.replace("\\", "/")
+            )
+        os.chmod(colab, 0o755)
+        scratch = tempfile.mkdtemp()
+        dest = os.path.join(tempfile.mkdtemp(), "hey_67.onnx")
+        env = dict(os.environ, COLAB=colab, SESS="wwtest", SCRATCH=scratch,
+                   DEST=dest)
+        subprocess.run(["bash", WATCHER], env=env, capture_output=True,
+                       text=True, timeout=15)
+        args = open(capture).read()
+        self.assertIn("check_onnx.py", args)
+        self.assertNotIn("dd162a7a", args)
+        self.assertNotIn(scratch, args)
+
+
+class TestProbeAbortMarkers(unittest.TestCase):
+    """The watcher only ever sees what check_onnx.py's own grep -aE pattern
+    lets through from /content/logs/pipeline.log. Extend the *pattern*, not
+    just the watcher, or these abort markers never reach $OUT in the first
+    place and the watcher's detection code is dead."""
+
+    def setUp(self):
+        with open(PROBE) as f:
+            self.probe_src = f.read()
+
+    def _extract_grep_pattern(self):
+        """Pull the pattern out of the *evaluated* bash command, not the raw
+        source text. check_onnx.py spells the command as adjacent string
+        literals, so a regex over the source captures the `'\\n  '` seam
+        between them as if it were part of an alternation branch — which made
+        this test fail on a probe that is actually correct. Walk the AST and
+        let Python do the concatenation it does at import time."""
+        import ast
+        import re
+
+        tree = ast.parse(self.probe_src)
+        commands = [node.value for node in ast.walk(tree)
+                    if isinstance(node, ast.Constant)
+                    and isinstance(node.value, str)
+                    and "grep -aE" in node.value]
+        self.assertEqual(len(commands), 1,
+                         "expected exactly one grep -aE command in the probe")
+        m = re.search(r'grep -aE "([^"]+)"', commands[0])
+        self.assertIsNotNone(m, "could not find the probe's grep -aE pattern")
+        return m.group(1)
+
+    def test_pattern_matches_all_hard_abort_markers(self):
+        pattern = self._extract_grep_pattern()
+        markers = [
+            "CLIPS_UPLOAD_TIMEOUT after 30 min",
+            "CLIPS_BYTES_MISMATCH got=1 want=2",
+            "CLIPS_BYTES_UNREADABLE got=[]",
+            "RESTORE_TOO_FEW_POSITIVES 500",
+            "CLIPS_UNPACK_FAILED rc=2",
+        ]
+        fixture = tempfile.NamedTemporaryFile("w", suffix=".log", delete=False)
+        fixture.write("\n".join(markers) + "\n")
+        fixture.close()
+        r = subprocess.run(["grep", "-aE", pattern, fixture.name],
+                           capture_output=True, text=True)
+        for marker in markers:
+            self.assertIn(marker, r.stdout,
+                          "probe pattern does not match %r" % marker)
+
+    def test_pattern_still_matches_pre_existing_markers(self):
+        # Extending the pattern must not accidentally narrow it.
+        pattern = self._extract_grep_pattern()
+        markers = ["PIPELINE_TRAIN_DONE rc=1", "EMBED_OK", "EMBEDDED_SIZE 60000",
+                   "FEATURES_READY"]
+        fixture = tempfile.NamedTemporaryFile("w", suffix=".log", delete=False)
+        fixture.write("\n".join(markers) + "\n")
+        fixture.close()
+        r = subprocess.run(["grep", "-aE", pattern, fixture.name],
+                           capture_output=True, text=True)
+        for marker in markers:
+            self.assertIn(marker, r.stdout,
+                          "probe pattern regressed on pre-existing marker %r"
+                          % marker)
+
+
 if __name__ == "__main__":
     unittest.main()

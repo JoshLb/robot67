@@ -50,7 +50,7 @@
 - Produces: module-level constants `SHIM`, `AUDIO_PREP`, `CONFIG`, `EMBED`, `METRICS_PATCH`, `PIPELINE` (all `str`); `FILES: dict[str, str]` mapping VM path → source; `main() -> None`.
 - Consumes: nothing.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Create `tools/wake_word_training/tests/test_pipeline_v6.py`:
 
@@ -101,7 +101,7 @@ if __name__ == "__main__":
     unittest.main()
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 ```bash
 cd /mnt/c/Users/joshu/projects/robot67/tools/wake_word_training
@@ -110,7 +110,7 @@ python3 -m unittest discover -s tests -v
 
 Expected: FAIL with `ModuleNotFoundError: No module named 'colab_full_pipeline_v6'`.
 
-- [ ] **Step 3: Write minimal implementation**
+- [x] **Step 3: Write minimal implementation**
 
 Create `tools/wake_word_training/colab_full_pipeline_v6.py`. Copy `SHIM`, `AUDIO_PREP`, `CONFIG`, and `EMBED` **verbatim** from `colab_full_pipeline_v5.py` (lines 26–55, 60–123, 128–156, 165–209 respectively) — they are unchanged. Then wrap the module in this structure:
 
@@ -195,7 +195,7 @@ if __name__ == "__main__":
 
 `METRICS_PATCH` and `PIPELINE` are stubs here; Tasks 2 and 3 fill them in.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 ```bash
 cd /mnt/c/Users/joshu/projects/robot67/tools/wake_word_training
@@ -204,7 +204,7 @@ python3 -m unittest discover -s tests -v
 
 Expected: PASS, 4 tests.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add tools/wake_word_training/colab_full_pipeline_v6.py tools/wake_word_training/tests/test_pipeline_v6.py
@@ -228,7 +228,7 @@ are that generation, so any drift makes the result uninterpretable."
 
 **Design note — why this degrades instead of failing.** `_select_best_model` is a method on `class Model(nn.Module)` in `openwakeword/train.py`, and the upstream clone is `--depth 1` off `main`, so its exact text is not pinned. The patch therefore anchors on the `def` line, verifies exactly one insertion, and **byte-restores the original and exits 0** if anything is off. This is observability; it must never be able to cost a run.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Append to `tools/wake_word_training/tests/test_pipeline_v6.py`:
 
@@ -396,7 +396,7 @@ class TestMetricsPatch(unittest.TestCase):
         self.assertEqual(patched, FIXTURE_MODULE_LEVEL_BAD_INDENT)
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 ```bash
 cd /mnt/c/Users/joshu/projects/robot67/tools/wake_word_training
@@ -405,7 +405,7 @@ python3 -m unittest tests.test_pipeline_v6.TestMetricsPatch -v
 
 Expected: FAIL — the stub prints `METRICS_PATCH_SKIPPED` unconditionally, so `test_patches_single_line_signature` fails on the missing `METRICS_PATCH_OK`.
 
-- [ ] **Step 3: Write minimal implementation**
+- [x] **Step 3: Write minimal implementation**
 
 Replace the `METRICS_PATCH` stub in `colab_full_pipeline_v6.py` with:
 
@@ -500,7 +500,7 @@ print("METRICS_PATCH_OK")
 '''
 ```
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 ```bash
 cd /mnt/c/Users/joshu/projects/robot67/tools/wake_word_training
@@ -509,7 +509,7 @@ python3 -m unittest discover -s tests -v
 
 Expected: PASS, 9 tests.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add tools/wake_word_training/colab_full_pipeline_v6.py tools/wake_word_training/tests/test_pipeline_v6.py
@@ -532,7 +532,7 @@ and restores train.py byte-for-byte if the anchor does not match exactly."
 - Consumes: `v6.PIPELINE` (`str`) from Task 1; the `/content/.clips_uploaded` sentinel written by Task 4.
 - Produces: log markers consumed by Task 5's watcher — `PIPELINE_SETUP_DONE`, `AUDIO_PREP_DONE`, `CLIPS_RESTORED`, `PIPELINE_AUGMENT_DONE`, `FEATURES_READY`, `PIPELINE_TRAIN_DONE`, `EMBED_OK`, `PIPELINE_ALL_DONE`.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Append to `tools/wake_word_training/tests/test_pipeline_v6.py`:
 
@@ -608,7 +608,7 @@ class TestPipelineRestoreStage(unittest.TestCase):
             self.assertIn(fix, v6.PIPELINE, "lost v5 fix: %s" % fix)
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 ```bash
 cd /mnt/c/Users/joshu/projects/robot67/tools/wake_word_training
@@ -617,7 +617,7 @@ python3 -m unittest tests.test_pipeline_v6.TestPipelineRestoreStage -v
 
 Expected: FAIL — the stub `PIPELINE` is `echo PIPELINE_ALL_DONE`, so `test_restores_from_uploaded_parts` fails on the missing restore command.
 
-- [ ] **Step 3: Write minimal implementation**
+- [x] **Step 3: Write minimal implementation**
 
 Replace the `PIPELINE` stub. Take `v5.py` lines 214–329 verbatim, then make exactly these edits:
 
@@ -688,7 +688,7 @@ echo "CLIPS_RESTORED"
 
 Everything else — the background `.npy` fetch, the nine fixes, `--augment_clips`, `FEATURES_READY`, `--train_model`, `embed_weights.py`, `PIPELINE_ALL_DONE` — stays exactly as v5 had it.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 ```bash
 cd /mnt/c/Users/joshu/projects/robot67/tools/wake_word_training
@@ -697,7 +697,7 @@ python3 -m unittest discover -s tests -v
 
 Expected: PASS, 17 tests.
 
-- [ ] **Step 5: Verify the generated shell script is syntactically valid**
+- [x] **Step 5: Verify the generated shell script is syntactically valid**
 
 ```bash
 cd /mnt/c/Users/joshu/projects/robot67/tools/wake_word_training
@@ -707,7 +707,7 @@ bash -n /tmp/p.sh && echo SHELL_SYNTAX_OK
 
 Expected: `SHELL_SYNTAX_OK`.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add tools/wake_word_training/colab_full_pipeline_v6.py tools/wake_word_training/tests/test_pipeline_v6.py
@@ -732,7 +732,7 @@ parts ww67g banked. Asserts the exact 1,539,662,762 byte total and a
 
 **Why the guard exists (spec §3):** measure part 00's real throughput before committing to the other seven. If the projected total exceeds ~20 minutes, abort *before* allocating further GPU time. Aborting early costs one setup stage; discovering it at minute 35 costs the session. The Drive-mount fallback is deliberately **not** implemented here — it changes the pipeline's auth model and deserves its own decision rather than being improvised mid-run.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Append to `tools/wake_word_training/tests/test_pipeline_v6.py`:
 
@@ -925,7 +925,7 @@ the script and assert on observed behavior rather than source-text order —
 verified against a deliberately-broken (sentinel hoisted before the parts
 loop) copy of the script to confirm they actually catch it.
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 ```bash
 cd /mnt/c/Users/joshu/projects/robot67/tools/wake_word_training
@@ -934,7 +934,7 @@ python3 -m unittest tests.test_pipeline_v6.TestUploader -v
 
 Expected: FAIL with `AssertionError: False is not true` on the missing `upload_clips.sh`.
 
-- [ ] **Step 3: Write minimal implementation**
+- [x] **Step 3: Write minimal implementation**
 
 Create `tools/wake_word_training/upload_clips.sh`:
 
@@ -1038,7 +1038,7 @@ else
 fi
 ```
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 ```bash
 cd /mnt/c/Users/joshu/projects/robot67/tools/wake_word_training
@@ -1048,7 +1048,7 @@ python3 -m unittest discover -s tests -v
 
 Expected: PASS, 28 tests (20 pre-existing + 8 in `TestUploader`).
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add tools/wake_word_training/upload_clips.sh tools/wake_word_training/tests/test_pipeline_v6.py
@@ -1073,7 +1073,7 @@ a partial upload."
 
 **Changes:** the current file hardcodes `SESS=ww67g` and a scratchpad path belonging to a dead session (`dd162a7a-…`). Clip staging (rescue 1) is dropped — we already hold the clips and v6 no longer produces parts. The pipeline log is staged instead, because it is the unconditional fallback for per-checkpoint metrics if `METRICS_PATCH_SKIPPED` fires.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Append to `tools/wake_word_training/tests/test_pipeline_v6.py`:
 
@@ -1108,7 +1108,7 @@ class TestWatcher(unittest.TestCase):
         self.assertIn("EMBED_FAILED", self.src)
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 ```bash
 cd /mnt/c/Users/joshu/projects/robot67/tools/wake_word_training
@@ -1117,7 +1117,7 @@ python3 -m unittest tests.test_pipeline_v6.TestWatcher -v
 
 Expected: FAIL — `test_no_dead_session_or_path_hardcoded` finds `SESS=ww67g`.
 
-- [ ] **Step 3: Write minimal implementation**
+- [x] **Step 3: Write minimal implementation**
 
 In `watch_and_download.sh`, replace the config block (lines 15–25) with:
 
@@ -1155,7 +1155,7 @@ Add a new rescue, immediately before the "rescue 3" model block:
 
 Update the header comment: rescue 1 is retired because WS19 restores clips rather than generating them.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 ```bash
 cd /mnt/c/Users/joshu/projects/robot67/tools/wake_word_training
@@ -1164,7 +1164,7 @@ python3 -m unittest discover -s tests -v
 
 Expected: PASS, 26 tests.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add tools/wake_word_training/watch_and_download.sh tools/wake_word_training/tests/test_pipeline_v6.py
