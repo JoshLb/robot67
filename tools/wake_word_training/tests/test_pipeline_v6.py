@@ -633,6 +633,64 @@ class TestUploaderChunking(unittest.TestCase):
         self.assertEqual(len(attempts), 3)   # two failures, then success
         self.assertIn("/content/clips.part.00.001", [n for n, _ in read_log(log)])
 
+    def test_pattern_override_uploads_the_matching_files(self):
+        # Generalised for the ww67i rescue: the banked augmented features are
+        # four .npy files with no shared prefix, and the largest is 122MB --
+        # over the proxy limit -- so they need the same chunking the clips do.
+        # A glob pattern is the knob that fits both.
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        for name, size in [("positive_features_train.npy", 1000),
+                           ("negative_features_test.npy", 500)]:
+            subprocess.run(["truncate", "-s", str(size),
+                            os.path.join(d, name)], check=True)
+        log = self._tmp("uploads.log")
+        colab = make_limiting_stub_colab(400, log)
+        self.addCleanup(os.remove, colab)
+        env = dict(os.environ, CLIPDIR=d, COLAB=colab, SESS="testsess",
+                   PATTERN="*.npy", TAG="features",
+                   SENTINEL_REMOTE="/content/.features_uploaded",
+                   CHUNK_BYTES="400", EXPECT_BYTES="1500",
+                   MAX_TOTAL_SECONDS="1200")
+        env.pop("DRY_RUN", None)
+        r = subprocess.run(["bash", UPLOADER], env=env,
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        names = [n for n, _ in read_log(log)]
+        self.assertIn("/content/positive_features_train.npy.000", names)
+        self.assertIn("/content/negative_features_test.npy.001", names)
+        self.assertIn("/content/.features_uploaded", names)
+        # The sentinel is still last, and the bytes still total.
+        self.assertEqual(names[-1], "/content/.features_uploaded")
+        chunks = [(n, s) for n, s in read_log(log)
+                  if not n.endswith(".features_uploaded")]
+        self.assertEqual(sum(s for _, s in chunks), 1500)
+
+    def test_manifest_is_isolated_per_tag(self):
+        # A features run and a clips run share a session name, so their resume
+        # manifests must not collide -- otherwise one would "resume" over the
+        # other's chunk list and skip real work.
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        subprocess.run(["truncate", "-s", "800",
+                        os.path.join(d, "a.npy")], check=True)
+        log = self._tmp("uploads.log")
+        colab = make_limiting_stub_colab(400, log)
+        self.addCleanup(os.remove, colab)
+        env = dict(os.environ, CLIPDIR=d, COLAB=colab, SESS="testsess",
+                   PATTERN="*.npy", TAG="features",
+                   SENTINEL_REMOTE="/content/.features_uploaded",
+                   CHUNK_BYTES="400", EXPECT_BYTES="800",
+                   MAX_TOTAL_SECONDS="1200")
+        env.pop("DRY_RUN", None)
+        r = subprocess.run(["bash", UPLOADER], env=env,
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(os.path.exists(
+            os.path.join(d, "run", "uploaded.testsess.features.manifest")))
+        self.assertFalse(os.path.exists(
+            os.path.join(d, "run", "uploaded.testsess.clips.manifest")))
+
     def test_dry_run_never_writes_the_manifest(self):
         # A dry run must not record real state. It did on 2026-08-04: the
         # DRY_RUN guard tests run against REAL_CLIPDIR, so they wrote all 59

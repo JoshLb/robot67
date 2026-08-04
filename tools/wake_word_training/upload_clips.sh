@@ -39,9 +39,17 @@ RETRY_SLEEP="${RETRY_SLEEP:-5}"
 # an operator who overrides this locally is still caught before training.
 EXPECT_BYTES="${EXPECT_BYTES:-1539662762}"
 
-PARTS=$(ls "$CLIPDIR"/clips.part.* 2>/dev/null | sort)
+# Generalised for the ww67i rescue. The banked augmented features are four
+# .npy files with no shared prefix and a 122MB largest member, so they need
+# exactly the chunking the clips need — a glob pattern is the knob that fits
+# both. TAG keeps the two resume manifests apart within one session name.
+PATTERN="${PATTERN:-clips.part.*}"
+TAG="${TAG:-clips}"
+SENTINEL_REMOTE="${SENTINEL_REMOTE:-/content/.clips_uploaded}"
+
+PARTS=$(ls "$CLIPDIR"/$PATTERN 2>/dev/null | sort)
 if [ -z "$PARTS" ]; then
-  echo "NO_CLIPS_FOUND in $CLIPDIR"
+  echo "NO_CLIPS_FOUND in $CLIPDIR matching $PATTERN"
   exit 2
 fi
 
@@ -53,7 +61,7 @@ if [ "$TOTAL_BYTES" -ne "$EXPECT_BYTES" ]; then
 fi
 
 RUNDIR="$CLIPDIR/run"
-MANIFEST="$RUNDIR/uploaded.$SESS.manifest"
+MANIFEST="$RUNDIR/uploaded.$SESS.$TAG.manifest"
 # A DRY_RUN must neither read nor write the manifest. Writing it poisons the
 # next real run into skipping chunks that were never sent (the DRY_RUN guard
 # tests run against the REAL clip dir, so this is not hypothetical); reading
@@ -192,7 +200,7 @@ done <<< "$PLAN"
 # it is the trigger rather than a payload.
 SENTINEL=$(mktemp)
 echo "ok" > "$SENTINEL"
-upload_one "$SENTINEL" "/content/.clips_uploaded" || {
+upload_one "$SENTINEL" "$SENTINEL_REMOTE" || {
   echo "SENTINEL_UPLOAD_FAILED — pipeline will time out waiting"
   rm -f "$SENTINEL"
   exit 2
