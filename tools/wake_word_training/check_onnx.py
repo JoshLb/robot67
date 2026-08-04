@@ -6,7 +6,9 @@ print(
             "bash",
             "-c",
             'echo "--- markers ---"; '
-            'grep -aE "PIPELINE_[A-Z]+_DONE|AUDIO_PREP_DONE|CLIPS_READY|FEATURES_READY|EMBED_OK|EMBED_FAILED|EMBEDDED_SIZE|Traceback" '
+            'grep -aE "PIPELINE_[A-Z]+_DONE|AUDIO_PREP_DONE|CLIPS_READY|FEATURES_READY|EMBED_OK|EMBED_FAILED|EMBEDDED_SIZE|'
+            'CLIPS_UPLOAD_TIMEOUT|CLIPS_BYTES_MISMATCH|CLIPS_BYTES_UNREADABLE|RESTORE_TOO_FEW_POSITIVES|CLIPS_UNPACK_FAILED|'
+            'Traceback" '
             '  /content/logs/pipeline.log 2>/dev/null | tail -12; '
             'echo "--- clip parts ---"; '
             '  for p in /content/clips.part.*; do '
