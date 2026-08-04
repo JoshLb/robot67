@@ -304,9 +304,9 @@ def make_sparse_clipdir():
 def make_stub_colab():
     """A fake $COLAB binary that succeeds instantly for any invocation, so a
     non-DRY_RUN run can complete end to end without real network access or a
-    real Colab session. Used to prove FAKE_PART0_SECONDS has zero effect
+    real Colab session. Used to prove FAKE_CHUNK0_SECONDS has zero effect
     outside DRY_RUN: instant success means the guard's real wall-clock
-    ELAPSED is ~0-1s no matter what FAKE_PART0_SECONDS claims."""
+    ELAPSED is ~0-1s no matter what FAKE_CHUNK0_SECONDS claims."""
     fd, path = tempfile.mkstemp()
     os.close(fd)
     with open(path, "w") as f:
@@ -325,7 +325,7 @@ class TestUploader(unittest.TestCase):
     def test_dry_run_aborts_when_projection_exceeds_limit(self):
         env = dict(os.environ,
                    DRY_RUN="1",
-                   FAKE_PART0_SECONDS="300",   # 300s for 200MB of 1.54GB
+                   FAKE_CHUNK0_SECONDS="300",   # 300s for 200MB of 1.54GB
                    CLIPDIR=REAL_CLIPDIR,
                    MAX_TOTAL_SECONDS="1200")
         r = subprocess.run(["bash", UPLOADER], env=env,
@@ -338,7 +338,7 @@ class TestUploader(unittest.TestCase):
     def test_dry_run_proceeds_when_projection_is_within_limit(self):
         env = dict(os.environ,
                    DRY_RUN="1",
-                   FAKE_PART0_SECONDS="60",
+                   FAKE_CHUNK0_SECONDS="10",   # 10s per 25MiB chunk -> ~587s
                    CLIPDIR=REAL_CLIPDIR,
                    MAX_TOTAL_SECONDS="1200")
         r = subprocess.run(["bash", UPLOADER], env=env,
@@ -351,15 +351,15 @@ class TestUploader(unittest.TestCase):
         self.addCleanup(shutil.rmtree, d, ignore_errors=True)
         env = dict(os.environ,
                    DRY_RUN="1",
-                   FAKE_PART0_SECONDS="300",
+                   FAKE_CHUNK0_SECONDS="300",
                    CLIPDIR=d,
                    MAX_TOTAL_SECONDS="1200")
         r = subprocess.run(["bash", UPLOADER], env=env,
                            capture_output=True, text=True)
-        # 300s for the first 209715200-byte part, projected across
-        # FIXTURE_TOTAL_BYTES: 300 * 1539662762 // 209715200 == 2202s.
+        # 300s for the first 26214400-byte chunk, projected across
+        # FIXTURE_TOTAL_BYTES: 300 * 1539662762 // 26214400 == 17620s.
         self.assertIn(
-            "UPLOAD_GUARD part0=300s projected_total=2202s limit=1200s",
+            "UPLOAD_GUARD chunk0=300s projected_total=17620s limit=1200s",
             r.stdout)
         self.assertIn("UPLOAD_GUARD_ABORT", r.stdout)
         self.assertEqual(r.returncode, 3)
@@ -369,14 +369,14 @@ class TestUploader(unittest.TestCase):
         self.addCleanup(shutil.rmtree, d, ignore_errors=True)
         env = dict(os.environ,
                    DRY_RUN="1",
-                   FAKE_PART0_SECONDS="60",
+                   FAKE_CHUNK0_SECONDS="10",
                    CLIPDIR=d,
                    MAX_TOTAL_SECONDS="1200")
         r = subprocess.run(["bash", UPLOADER], env=env,
                            capture_output=True, text=True)
-        # 60 * 1539662762 // 209715200 == 440s.
+        # 10 * 1539662762 // 26214400 == 587s.
         self.assertIn(
-            "UPLOAD_GUARD part0=60s projected_total=440s limit=1200s",
+            "UPLOAD_GUARD chunk0=10s projected_total=587s limit=1200s",
             r.stdout)
         self.assertIn("UPLOAD_COMPLETE (DRY RUN)", r.stdout)
         self.assertEqual(r.returncode, 0)
@@ -389,25 +389,27 @@ class TestUploader(unittest.TestCase):
         self.addCleanup(shutil.rmtree, d, ignore_errors=True)
         env = dict(os.environ,
                    DRY_RUN="1",
-                   FAKE_PART0_SECONDS="60",
+                   FAKE_CHUNK0_SECONDS="10",
                    FAKE_FAIL_ON="clips.part.03",
                    CLIPDIR=d,
                    MAX_TOTAL_SECONDS="1200")
         r = subprocess.run(["bash", UPLOADER], env=env,
                            capture_output=True, text=True)
-        self.assertIn("UPLOAD_FAILED clips.part.03", r.stdout)
+        # FAKE_FAIL_ON matches by prefix, so naming the part kills its first
+        # chunk -- the same "dies partway through" case as before chunking.
+        self.assertIn("UPLOAD_FAILED clips.part.03.000", r.stdout)
         self.assertEqual(r.returncode, 2)
         self.assertNotIn(".clips_uploaded", r.stdout)
 
     def test_sentinel_uploaded_last_by_execution_order(self):
         # Execution order, not source order: the sentinel's own upload call
-        # must be the LAST "would upload" line to appear, after all eight
-        # parts, regardless of how the script's source text is arranged.
+        # must be the LAST "would upload" line to appear, after every chunk,
+        # regardless of how the script's source text is arranged.
         d = make_sparse_clipdir()
         self.addCleanup(shutil.rmtree, d, ignore_errors=True)
         env = dict(os.environ,
                    DRY_RUN="1",
-                   FAKE_PART0_SECONDS="60",
+                   FAKE_CHUNK0_SECONDS="10",
                    CLIPDIR=d,
                    MAX_TOTAL_SECONDS="1200")
         r = subprocess.run(["bash", UPLOADER], env=env,
@@ -415,18 +417,18 @@ class TestUploader(unittest.TestCase):
         self.assertEqual(r.returncode, 0)
         upload_lines = [line for line in r.stdout.splitlines()
                         if "would upload" in line]
-        self.assertEqual(len(upload_lines), 9)  # 8 parts + sentinel
+        self.assertEqual(len(upload_lines), 60)  # 59 chunks + sentinel
         self.assertIn(".clips_uploaded", upload_lines[-1])
         for line in upload_lines[:-1]:
             self.assertNotIn(".clips_uploaded", line)
 
     def test_fake_part0_seconds_is_gated_behind_dry_run(self):
-        # An operator who exported FAKE_PART0_SECONDS once (e.g. copy-pasting
+        # An operator who exported FAKE_CHUNK0_SECONDS once (e.g. copy-pasting
         # a test invocation) and then runs the real uploader in the same
         # shell must NOT get a silently-substituted guard measurement -- that
         # is the guard failing open on the one real measurement it exists to
         # make. A stub $COLAB that succeeds instantly lets a non-DRY_RUN run
-        # complete without real network access; FAKE_PART0_SECONDS is set to
+        # complete without real network access; FAKE_CHUNK0_SECONDS is set to
         # 9999s, which would blow MAX_TOTAL_SECONDS if it leaked through. If
         # the gate holds, the real (near-instant) wall-clock time is used
         # instead, the guard sees a tiny projection, and the run completes
@@ -436,7 +438,7 @@ class TestUploader(unittest.TestCase):
         colab = make_stub_colab()
         self.addCleanup(os.remove, colab)
         env = dict(os.environ,
-                   FAKE_PART0_SECONDS="9999",
+                   FAKE_CHUNK0_SECONDS="9999",
                    CLIPDIR=d,
                    MAX_TOTAL_SECONDS="1200",
                    COLAB=colab)
@@ -447,6 +449,212 @@ class TestUploader(unittest.TestCase):
         self.assertIn("UPLOAD_COMPLETE", r.stdout)
         self.assertNotIn("(DRY RUN)", r.stdout)
         self.assertEqual(r.returncode, 0)
+
+
+def make_clipdir(sizes):
+    """make_sparse_clipdir() with caller-chosen part sizes, for chunking tests
+    that care about ordering rather than the real corpus arithmetic."""
+    d = tempfile.mkdtemp()
+    for i, size in enumerate(sizes):
+        subprocess.run(["truncate", "-s", str(size),
+                        os.path.join(d, "clips.part.%02d" % i)], check=True)
+    return d
+
+
+def make_limiting_stub_colab(limit_bytes, log_path, fail_on=None, fail_times=0,
+                             counter_path=None):
+    """A fake $COLAB that reproduces the observed Colab proxy behaviour: a
+    request body over `limit_bytes` dies, anything at or under it succeeds.
+
+    This is the seam the real 2026-08-04 failure needed and did not have --
+    upload_clips.sh had only ever run under DRY_RUN, where no body is ever
+    actually sized, so a 200MiB PUT that the proxy always rejected still
+    looked green in CI.
+
+    Successful uploads are appended to `log_path` as "REMOTE SIZE"; every
+    attempt (including failures) is appended to `log_path`.attempts, so a
+    test can distinguish "uploaded once" from "retried three times".
+    `fail_on`/`fail_times` make one named remote fail transiently.
+    """
+    fd, path = tempfile.mkstemp()
+    os.close(fd)
+    with open(path, "w") as f:
+        f.write("""#!/bin/bash
+# invoked as: colab upload -s SESS LOCAL REMOTE
+LOCAL="$4"; REMOTE="$5"
+SIZE=$(stat -c %%s "$LOCAL")
+echo "$REMOTE $SIZE" >> "%(log)s.attempts"
+if [ -n "%(fail_on)s" ] && [ "$REMOTE" = "%(fail_on)s" ]; then
+  n=$(cat "%(counter)s" 2>/dev/null || echo 0)
+  n=$((n+1)); echo "$n" > "%(counter)s"
+  if [ "$n" -le %(fail_times)d ]; then
+    echo "[colab] Upload failed: transient" >&2
+    exit 1
+  fi
+fi
+if [ "$SIZE" -gt %(limit)d ]; then
+  echo "[colab] Upload failed: SSLEOFError(8, 'EOF occurred in violation of protocol')" >&2
+  exit 1
+fi
+echo "$REMOTE $SIZE" >> "%(log)s"
+exit 0
+""" % {"log": log_path, "limit": limit_bytes, "fail_on": fail_on or "",
+        "fail_times": fail_times, "counter": counter_path or "/dev/null"})
+    os.chmod(path, 0o755)
+    return path
+
+
+def read_log(path):
+    if not os.path.exists(path):
+        return []
+    out = []
+    with open(path) as f:
+        lines = f.read().splitlines()
+    for line in lines:
+        if not line.strip():
+            continue
+        remote, size = line.rsplit(" ", 1)
+        out.append((remote, int(size)))
+    return out
+
+
+class TestUploaderChunking(unittest.TestCase):
+    """The 2026-08-04 regression: a single 200MiB body is rejected by the
+    Colab proxy with an SSL EOF, twice, reproducibly. 25MiB survives."""
+
+    def _tmp(self, name):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        return os.path.join(d, name)
+
+    def test_full_run_succeeds_when_proxy_rejects_oversized_bodies(self):
+        # THE regression test. With a proxy that kills anything over 25MiB --
+        # exactly what killed ww67h -- a real (non-DRY_RUN) run must still
+        # complete. Against the pre-fix script this fails on clips.part.00.
+        d = make_sparse_clipdir()
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        log = self._tmp("uploads.log")
+        colab = make_limiting_stub_colab(26214400, log)
+        self.addCleanup(os.remove, colab)
+        env = dict(os.environ, CLIPDIR=d, COLAB=colab, SESS="testsess",
+                   MAX_TOTAL_SECONDS="1200")
+        env.pop("DRY_RUN", None)
+        r = subprocess.run(["bash", UPLOADER], env=env,
+                           capture_output=True, text=True)
+        self.assertIn("UPLOAD_COMPLETE", r.stdout)
+        self.assertEqual(r.returncode, 0)
+        uploaded = read_log(log)
+        # 7 parts x 8 chunks + 3 for the remainder part + 1 sentinel.
+        self.assertEqual(len(uploaded), 60)
+        self.assertTrue(all(size <= 26214400 for _, size in uploaded))
+
+    def test_uploaded_chunks_concatenate_to_the_original_byte_stream(self):
+        # The VM side does `cat /content/clips.part.* | tar -xzf -` and never
+        # counts files, so the ONLY contract that matters is: the chunk names
+        # must glob-match clips.part.* and, in lexical order, reproduce the
+        # original stream byte for byte.
+        d = make_clipdir([1000, 1000, 500])
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        log = self._tmp("uploads.log")
+        colab = make_limiting_stub_colab(400, log)
+        self.addCleanup(os.remove, colab)
+        env = dict(os.environ, CLIPDIR=d, COLAB=colab, SESS="testsess",
+                   CHUNK_BYTES="400", EXPECT_BYTES="2500",
+                   MAX_TOTAL_SECONDS="1200")
+        env.pop("DRY_RUN", None)
+        r = subprocess.run(["bash", UPLOADER], env=env,
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        chunks = [(n, s) for n, s in read_log(log)
+                  if not n.endswith(".clips_uploaded")]
+        names = [os.path.basename(n) for n, _ in chunks]
+        for n in names:
+            self.assertTrue(n.startswith("clips.part."), n)
+        # Lexical order must equal upload order, and the bytes must total.
+        self.assertEqual(names, sorted(names))
+        self.assertEqual(sum(s for _, s in chunks), 2500)
+
+    def test_already_uploaded_chunks_are_skipped_on_rerun(self):
+        # Resume. The first run dies partway; the second must not re-push the
+        # chunks that already landed -- on the real corpus that is the
+        # difference between a 20-minute retry and a fresh 20 minutes.
+        d = make_clipdir([1000, 1000, 500])
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        log1, log2 = self._tmp("u1.log"), self._tmp("u2.log")
+        counter = self._tmp("counter")
+        base = dict(os.environ, CLIPDIR=d, SESS="testsess",
+                    CHUNK_BYTES="400", EXPECT_BYTES="2500",
+                    MAX_TOTAL_SECONDS="1200", RETRIES="1")
+        base.pop("DRY_RUN", None)
+
+        bad = make_limiting_stub_colab(400, log1, fail_on="/content/clips.part.01.001",
+                                       fail_times=99, counter_path=counter)
+        self.addCleanup(os.remove, bad)
+        r1 = subprocess.run(["bash", UPLOADER], env=dict(base, COLAB=bad),
+                            capture_output=True, text=True)
+        self.assertNotEqual(r1.returncode, 0)
+        first = [n for n, _ in read_log(log1)]
+        self.assertIn("/content/clips.part.00.000", first)
+
+        good = make_limiting_stub_colab(400, log2)
+        self.addCleanup(os.remove, good)
+        r2 = subprocess.run(["bash", UPLOADER], env=dict(base, COLAB=good),
+                            capture_output=True, text=True)
+        self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+        second = [n for n, _ in read_log(log2)]
+        # Everything that succeeded in run 1 is skipped in run 2...
+        for name in first:
+            self.assertNotIn(name, second)
+        # ...but the chunk that failed does get uploaded, and the sentinel
+        # is always re-sent because it is what unblocks the pipeline.
+        self.assertIn("/content/clips.part.01.001", second)
+        self.assertIn("/content/.clips_uploaded", second)
+
+    def test_transient_chunk_failure_is_retried(self):
+        # The observed failure mode was an SSL EOF, which is exactly the kind
+        # of thing that succeeds on a second attempt. Fail twice, then pass.
+        d = make_clipdir([1000])
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        log = self._tmp("uploads.log")
+        counter = self._tmp("counter")
+        colab = make_limiting_stub_colab(400, log,
+                                         fail_on="/content/clips.part.00.001",
+                                         fail_times=2, counter_path=counter)
+        self.addCleanup(os.remove, colab)
+        env = dict(os.environ, CLIPDIR=d, COLAB=colab, SESS="testsess",
+                   CHUNK_BYTES="400", EXPECT_BYTES="1000",
+                   MAX_TOTAL_SECONDS="1200", RETRIES="3", RETRY_SLEEP="0")
+        env.pop("DRY_RUN", None)
+        r = subprocess.run(["bash", UPLOADER], env=env,
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        attempts = [n for n, _ in read_log(log + ".attempts")
+                    if n == "/content/clips.part.00.001"]
+        self.assertEqual(len(attempts), 3)   # two failures, then success
+        self.assertIn("/content/clips.part.00.001", [n for n, _ in read_log(log)])
+
+    def test_persistent_chunk_failure_still_yields_no_sentinel(self):
+        # The invariant the old suite protected and that must survive the
+        # rewrite: no sentinel unless every chunk landed, or the pipeline
+        # restores a truncated corpus.
+        d = make_clipdir([1000, 1000])
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        log = self._tmp("uploads.log")
+        counter = self._tmp("counter")
+        colab = make_limiting_stub_colab(400, log,
+                                         fail_on="/content/clips.part.01.000",
+                                         fail_times=99, counter_path=counter)
+        self.addCleanup(os.remove, colab)
+        env = dict(os.environ, CLIPDIR=d, COLAB=colab, SESS="testsess",
+                   CHUNK_BYTES="400", EXPECT_BYTES="2000",
+                   MAX_TOTAL_SECONDS="1200", RETRIES="2", RETRY_SLEEP="0")
+        env.pop("DRY_RUN", None)
+        r = subprocess.run(["bash", UPLOADER], env=env,
+                           capture_output=True, text=True)
+        self.assertIn("UPLOAD_FAILED", r.stdout)
+        self.assertEqual(r.returncode, 2)
+        self.assertNotIn("/content/.clips_uploaded", [n for n, _ in read_log(log)])
+        self.assertNotIn("UPLOAD_COMPLETE", r.stdout)
 
 
 WATCHER = os.path.join(HERE, "watch_and_download.sh")
