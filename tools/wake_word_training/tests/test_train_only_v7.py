@@ -86,6 +86,20 @@ class TestTrainOnlyPipeline(unittest.TestCase):
         self.assertNotIn("clips.part", self.src)
         self.assertNotIn(".clips_uploaded", self.src)
 
+    def test_clones_the_piper_fork_train_py_imports_unconditionally(self):
+        # ww67j died here. train.py:661 does `from generate_samples import
+        # generate_samples` at MODULE level, so the import runs even under
+        # --train_model with no generation in sight. "Not reachable from
+        # training" was true of execution and false of imports.
+        self.assertIn("piper-sample-generator", self.src)
+        self.assertLess(self.src.index("piper-sample-generator"),
+                        self.train_at)
+
+    def test_keeps_fix_6_weights_only_for_generate_samples(self):
+        # generate_samples.py unpickles a full nn.Module; torch>=2.6 defaults
+        # weights_only=True and refuses. It is imported, so it must parse.
+        self.assertIn("weights_only=False", self.src)
+
     def test_does_not_run_audio_prep(self):
         # audioset/fma/mit_rirs exist to feed augmentation, which is done.
         self.assertNotIn("audio_prep.py", self.src)
@@ -100,6 +114,27 @@ class TestTrainOnlyPipeline(unittest.TestCase):
         for f in ["positive_features_train", "negative_features_train",
                   "positive_features_test", "negative_features_test"]:
             self.assertIn(f, self.src)
+
+    def test_restores_positive_test_clips_before_training(self):
+        # ww67j's second attempt died at train.py:766 with
+        # `ValueError: high <= 0` out of np.random.randint, because
+        # train.py:763 globs positive_test for wavs and 766 samples 50 of them
+        # to take a median duration for config["total_length"]. That runs at
+        # module level, before --train_model is consulted, so an empty
+        # directory is fatal. Only this one split is needed: the augmentation
+        # that consumes the other three is gated behind --augment_clips.
+        self.assertIn("postest.tgz", self.src)
+        self.assertLess(self.src.index("postest.tgz"), self.train_at)
+
+    def test_waits_for_the_postest_sentinel_before_unpacking(self):
+        self.assertIn(".postest_uploaded", self.src)
+        self.assertLess(self.src.index(".postest_uploaded"),
+                        self.src.index("POSTEST_RESTORED"))
+
+    def test_aborts_when_positive_test_is_short(self):
+        # A truncated clip restore would silently change total_length, which
+        # changes the model's input width. Better to stop.
+        self.assertIn("POSTEST_TOO_FEW", self.src)
 
     def test_verifies_feature_byte_total_and_aborts_on_mismatch(self):
         # The same integrity gate the clip restore has, for the same reason:

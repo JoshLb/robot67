@@ -232,9 +232,17 @@ BASE=https://huggingface.co/datasets/davidscripka/openwakeword_features/resolve/
   wget -q -c -O validation_set_features.npy $BASE/validation_set_features.npy &&
   echo NPY_DONE > /content/.npy_done ) > /content/logs/npy.log 2>&1 &
 
-# The piper sample generator, espeak, audioset/fma/mit_rirs and the audio
-# prep stage all exist to produce and augment clips. That work is done and
-# banked; none of it is reachable from the training stage.
+# audioset/fma/mit_rirs and the audio prep stage exist to produce and augment
+# clips; that work is done and banked, and nothing in --train_model executes
+# it. The piper fork is a different story and cost ww67j: train.py:661 does
+# `from generate_samples import generate_samples` at MODULE level, so the
+# import runs even with no generation in sight. "Not reachable from training"
+# was true of execution and false of imports. The clone and its phonemizer
+# deps must be present for train.py to parse at all; only the 700MB voice
+# checkpoint is genuinely generation-time and stays skipped.
+# FIX 3: dscripka's fork, not rhasspy's.
+[ -d piper-sample-generator-dscripka ] || \
+  git clone --depth 1 https://github.com/dscripka/piper-sample-generator piper-sample-generator-dscripka
 [ -d openwakeword ] || git clone --depth 1 https://github.com/dscripka/openwakeword
 pip install -q -e ./openwakeword
 pip install -q webrtcvad mutagen==1.47.0 torchinfo==1.8.0 torchmetrics==1.2.0 \
@@ -245,6 +253,10 @@ pip install -q webrtcvad mutagen==1.47.0 torchinfo==1.8.0 torchmetrics==1.2.0 \
 # then dies on the export line with no checkpoint written - the weights are lost
 # and the whole run has to be repeated. Install it BEFORE training.
 pip install -q onnx onnxscript
+# FIX 4: the fork needs espeak_phonemizer + native espeak-ng. generate_samples
+# imports it at module level, so this is import-time, not generation-time.
+apt-get -qq update && apt-get -qq install -y espeak-ng libespeak-ng1
+pip install -q espeak_phonemizer
 # numba/librosa need numpy<2.1. LAST.
 pip install -q "numpy==2.0.2"
 
@@ -261,6 +273,10 @@ IO=/usr/local/lib/python3.12/dist-packages/torch_audiomentations/utils/io.py
 sed -i 's|^torchaudio.set_audio_backend|# removed in torchaudio 2.1+: torchaudio.set_audio_backend|' $IO
 # FIX 2: install the info()/load() shim.
 grep -q OWW_COMPAT_SHIM $TA || cat /content/torchaudio_compat_shim.py >> $TA
+# FIX 6: generate_samples.py unpickles a full nn.Module; torch>=2.6 defaults
+# weights_only=True and refuses. It is imported, so it must at least parse.
+sed -i 's/^    model = torch\.load(model_path)$/    model = torch.load(model_path, weights_only=False)/' \
+  /content/piper-sample-generator-dscripka/generate_samples.py
 
 # The config still names these paths (it must stay byte-identical to ww67g's).
 # They fed augmentation, which is done, but a missing path is a needless way
@@ -318,6 +334,43 @@ if [ "$TOTAL" -ne 276480512 ]; then
   exit 10
 fi
 echo "FEATURES_RESTORED"
+
+# ---------------------------------------------------------------------------
+# RESTORE the positive_test clips.
+#
+# train.py:763 globs positive_test for wavs and 766 samples 50 of them to take
+# a median duration for config["total_length"]. That runs at MODULE level,
+# before --train_model is consulted, so an empty directory is fatal:
+# `ValueError: high <= 0` out of np.random.randint. It killed ww67j's second
+# attempt. Only this one split is needed -- the augmentation that consumes the
+# other three splits is gated behind the augmentation flag, never passed here.
+# 2500 clips, 74MB packed, against 1.54GB for the full bank.
+# ---------------------------------------------------------------------------
+echo "WAITING_FOR_POSTEST"
+for i in $(seq 1 120); do
+  [ -f /content/.postest_uploaded ] && break
+  sleep 15
+done
+if [ ! -f /content/.postest_uploaded ]; then
+  echo "POSTEST_UPLOAD_TIMEOUT after 30 min"
+  exit 13
+fi
+
+cat /content/postest.tgz.* | tar -C /content/my_custom_model -xzf -
+RC=$?
+if [ "$RC" -ne 0 ]; then
+  echo "POSTEST_UNPACK_FAILED rc=$RC"
+  exit 13
+fi
+NPOS=$(ls $D/positive_test 2>/dev/null | wc -l)
+echo "POSTEST_CLIPS $NPOS"
+# A short restore would silently change the median duration, and with it
+# total_length -- which is the model's input width.
+if [ "$NPOS" -lt 2000 ]; then
+  echo "POSTEST_TOO_FEW $NPOS"
+  exit 13
+fi
+echo "POSTEST_RESTORED"
 
 while [ ! -f /content/.npy_done ]; do echo "waiting for npy..."; sleep 20; done
 ls -la /content/*.npy
