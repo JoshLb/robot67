@@ -53,9 +53,25 @@ if [ "$TOTAL_BYTES" -ne "$EXPECT_BYTES" ]; then
 fi
 
 RUNDIR="$CLIPDIR/run"
-mkdir -p "$RUNDIR"
 MANIFEST="$RUNDIR/uploaded.$SESS.manifest"
-touch "$MANIFEST"
+# A DRY_RUN must neither read nor write the manifest. Writing it poisons the
+# next real run into skipping chunks that were never sent (the DRY_RUN guard
+# tests run against the REAL clip dir, so this is not hypothetical); reading
+# it would make a dry run describe the leftovers rather than the work.
+if [ -z "${DRY_RUN:-}" ]; then
+  mkdir -p "$RUNDIR"
+  touch "$MANIFEST"
+fi
+
+manifest_has() {
+  [ -n "${DRY_RUN:-}" ] && return 1
+  grep -Fxq "$1" "$MANIFEST"
+}
+
+manifest_add() {
+  [ -n "${DRY_RUN:-}" ] && return 0
+  echo "$1" >> "$MANIFEST"
+}
 
 # ---- plan the chunks ----
 # One line per chunk: "<local_part> <index> <bytes> <remote_path>".
@@ -81,7 +97,7 @@ done
 REMAINING_BYTES=0
 while read -r lp idx csize remote; do
   [ -z "${remote:-}" ] && continue
-  grep -Fxq "$remote" "$MANIFEST" && continue
+  manifest_has "$remote" && continue
   REMAINING_BYTES=$(( REMAINING_BYTES + csize ))
 done <<< "$PLAN"
 
@@ -137,7 +153,7 @@ SENT=0
 SKIPPED=0
 while read -r lp idx csize remote; do
   [ -z "${remote:-}" ] && continue
-  if grep -Fxq "$remote" "$MANIFEST"; then
+  if manifest_has "$remote"; then
     SKIPPED=$(( SKIPPED + 1 ))
     continue
   fi
@@ -147,7 +163,7 @@ while read -r lp idx csize remote; do
     echo "UPLOAD_FAILED $(basename "$remote")"
     exit 2
   }
-  echo "$remote" >> "$MANIFEST"
+  manifest_add "$remote"
   SENT=$(( SENT + 1 ))
   echo "  uploaded $(basename "$remote") $csize"
 

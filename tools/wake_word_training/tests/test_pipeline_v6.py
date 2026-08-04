@@ -633,6 +633,45 @@ class TestUploaderChunking(unittest.TestCase):
         self.assertEqual(len(attempts), 3)   # two failures, then success
         self.assertIn("/content/clips.part.00.001", [n for n, _ in read_log(log)])
 
+    def test_dry_run_never_writes_the_manifest(self):
+        # A dry run must not record real state. It did on 2026-08-04: the
+        # DRY_RUN guard tests run against REAL_CLIPDIR, so they wrote all 59
+        # chunks into the real manifest. The next REAL run then resumed from
+        # a manifest describing uploads that never happened, skipped every
+        # chunk, and sent only the sentinel -- handing the pipeline a corpus
+        # that was not there. Caught by the suite; never reached a session.
+        d = make_clipdir([1000, 1000])
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        env = dict(os.environ, DRY_RUN="1", FAKE_CHUNK0_SECONDS="1",
+                   CLIPDIR=d, SESS="testsess", CHUNK_BYTES="400",
+                   EXPECT_BYTES="2000", MAX_TOTAL_SECONDS="1200")
+        r = subprocess.run(["bash", UPLOADER], env=env,
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        manifest = os.path.join(d, "run", "uploaded.testsess.manifest")
+        if os.path.exists(manifest):
+            with open(manifest) as f:
+                self.assertEqual(f.read().strip(), "")
+
+    def test_dry_run_ignores_an_existing_manifest(self):
+        # The corollary: a dry run reports the true full plan rather than
+        # whatever a previous real run happened to leave behind, so it stays
+        # a description of the work rather than of the leftovers.
+        d = make_clipdir([1000, 1000])
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        os.makedirs(os.path.join(d, "run"), exist_ok=True)
+        with open(os.path.join(d, "run", "uploaded.testsess.manifest"), "w") as f:
+            f.write("/content/clips.part.00.000\n/content/clips.part.00.001\n")
+        env = dict(os.environ, DRY_RUN="1", FAKE_CHUNK0_SECONDS="1",
+                   CLIPDIR=d, SESS="testsess", CHUNK_BYTES="400",
+                   EXPECT_BYTES="2000", MAX_TOTAL_SECONDS="1200")
+        r = subprocess.run(["bash", UPLOADER], env=env,
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        lines = [l for l in r.stdout.splitlines() if "would upload" in l]
+        self.assertEqual(len(lines), 7)   # 6 chunks + sentinel, none skipped
+        self.assertIn("skipped=0", r.stdout)
+
     def test_persistent_chunk_failure_still_yields_no_sentinel(self):
         # The invariant the old suite protected and that must survive the
         # rewrite: no sentinel unless every chunk landed, or the pipeline
