@@ -308,8 +308,13 @@ Ordering rules learned the hard way:
 
 ## 7. Open questions
 
-- **Does n_samples=20,000 fix recall?** Running as `ww67e` at time of writing.
-  This is the first run at the documented minimum.
+- **Does n_samples=20,000 fix recall?** **Partly answered** — see §8. Completed
+  as `ww67j` on 2026-08-04, the first run at the documented minimum ever to
+  produce a model. It did **not** clear the ≥16/20 bar (10 fires from 17 logged
+  utterances, vs 4/10 at n=5000), but it did close the empty middle band that
+  made `ww67b` look like luck rather than discrimination. Volume improved
+  separation without delivering recall; the next lever is the recipe or real
+  voices, not more samples.
 - **Are the kids' voices a distinct failure mode?** WS17 §D notes off-the-shelf
   models are weakest on children's voices. Not yet measured separately — all
   on-device numbers so far are adult.
@@ -319,3 +324,117 @@ Ordering rules learned the hard way:
   deliberately places "any audio capture or retention" out of scope. Any
   enrolment or capture feature must reopen that decision explicitly rather than
   route around it.
+
+---
+
+## 8. WS19 result — `ww67h`/`ww67i`/`ww67j`, 2026-08-04
+
+**The `n_samples=20000` retrain completed for the first time.** `ww67c`, `e`,
+`f` and `g` all died before producing a model; §7's first open question was
+open for a week. It is now partly answered, and the answer is "not on volume
+alone".
+
+### 8.1 Session table (extends §4)
+
+| Session | Config | Wall clock | Outcome |
+|---|---|---|---|
+| `ww67h` | n=20000 | ~25 min | **Upload failed** — 200MiB body rejected by the proxy, twice |
+| `ww67i` | n=20000 | ~65 min | **Reclaimed at 84%** of training (16,842/20,000) |
+| `ww67j` | n=20000 (train-only) | ~35 min | **Survived**, completed |
+
+`ww67j` used `colab_train_only_v7.py` against the features `ww67i` had already
+produced — rescue 2 staging them locally is the only reason a third attempt
+was cheap. The features cost ~40 min to build and ~3 min to re-upload.
+
+### 8.2 Three module-level traps in `train.py`
+
+`--train_model` does **not** mean "only the training path runs". `train.py`
+does three things at module import, before the flag is consulted, each of
+which cost one attempt:
+
+1. `train.py:661` — `from generate_samples import generate_samples`. Needs the
+   piper fork cloned and its phonemizer deps installed, with no generation in
+   sight.
+2. The same import chain needs `espeak_phonemizer` + native `espeak-ng`.
+3. `train.py:763-766` — globs `positive_test` for wavs and samples 50 of them
+   to take a median duration for `config["total_length"]`. An empty directory
+   is fatal: `ValueError: high <= 0` out of `np.random.randint`.
+
+Trap 3 means a train-only run still needs *one* clip split — 2,500 clips,
+74MB packed, against 1.54GB for the full bank. `total_length` sets the model's
+input width, so a short restore silently changes the model; v7 aborts under
+2,000 clips rather than train a quietly different one.
+
+### 8.3 The upload path was never really tested
+
+`upload_clips.sh` had only ever run under `DRY_RUN`, where no request body is
+ever sized. Its first real use failed on `clips.part.00` with
+`SSLEOFError(8, 'EOF occurred in violation of protocol')`, reproducibly; a
+25MiB body went through in 18.5s. Bodies are now chunked at 25MiB with resume
+and retry. A second bug found the same day: the resume manifest was written
+during `DRY_RUN`, so a test run against the real clip dir would have made the
+next real run skip all 59 chunks and upload only the sentinel.
+
+### 8.4 On-device result
+
+Artifact checks passed: 214,400 bytes, no external-data sidecar (the §3 trap
+did not return), and the model loaded on the Pixel 7a:
+
+```
+[WakeWord] classifier input=x window=16
+[WakeWord] available: true
+```
+
+Hand test at unchanged `_detectionThreshold = 0.5`, `_confidenceLogFloor = 0.02`.
+Peak confidence per utterance, in order:
+
+| # | Peak | | # | Peak | | # | Peak |
+|---|---|---|---|---|---|---|---|
+| 1 | 0.135 | | 7 | 0.341 | | 13 | 0.839 🔥 |
+| 2 | 0.348 | | 8 | 0.812 🔥 | | 14 | 0.738 🔥 |
+| 3 | 0.458 | | 9 | 0.692 🔥 | | 15 | 0.794 🔥 |
+| 4 | 0.067 | | 10 | 0.167 | | 16 | 0.037 |
+| 5 | 0.710 🔥 | | 11 | 0.817 🔥 | | 17 | 0.751 🔥 |
+| 6 | 0.547 🔥 | | 12 | 0.526 🔥 | | | |
+
+**10 fires out of 17 logged utterances** (59%), against the `ww67b` baseline of
+4/10 (40%).
+
+**Caveat on the denominator, recorded rather than resolved:** the log floor is
+0.02, so an utterance scoring below that produces no log line at all. 17 is the
+number of *detected* utterances, not necessarily the number spoken. If 20 were
+spoken, the count is 10/20 and spec §4.2's bottom row applies; if 17, it is
+~12/20-equivalent and the middle row applies. The spoken count was not
+independently recorded during the session, so this is genuinely ambiguous and
+should not be read as a clean pass. No false fires were observed, but that was
+also not systematically checked.
+
+### 8.5 The middle band closed — this is the real finding
+
+`ww67b` scored 0.02–0.17 on misses and 0.55–0.83 on fires, with **nothing
+between 0.172 and 0.554**. That hole was the evidence that the model was not
+discriminating so much as occasionally getting lucky.
+
+`ww67j` puts **0.203, 0.341, 0.348, 0.458, 0.526 and 0.547** through exactly
+that dead zone. The distribution is now continuous. This is the second
+pre-committed signal from spec §4.1 and it moved unambiguously.
+
+The practical consequence: **threshold tuning becomes live for the first
+time.** It was a dead end under `ww67b` *because* the middle was empty —
+lowering the threshold could only trade fires for false fires with nothing in
+between to recover. With four near-misses between 0.20 and 0.46, that is no
+longer true. Tuning remains out of scope here (spec §5) and is a separate
+decision with its own measurements.
+
+### 8.6 What this says about volume
+
+20,000 samples did not deliver ≥16/20. It did change the model's behaviour in
+the way more data should: the scores became continuous rather than bimodal.
+Read together, volume improved the *discrimination* without yet delivering the
+*recall*. The next lever is the recipe — phrase variants, hard negatives — or
+real voices, not another multiple of `n_samples`.
+
+`all_checkpoint_metrics.json` was **not** produced: `_select_best_model` is
+never invoked in the pinned clone, which the WS19 plan's self-review flagged as
+a known risk. The patch degraded to a no-op as designed and the raw 448KB
+`pipeline.log` was staged as the unconditional fallback.
