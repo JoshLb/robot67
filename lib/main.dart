@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:speech_to_text/speech_to_text.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'agent.dart';
+import 'journal.dart';
 import 'spotify.dart';
 import 'face.dart';
 import 'speech.dart';
@@ -166,6 +169,14 @@ class _Home67State extends State<Home67> {
   // speaking/consuming instead of continuing to the next queued sentence.
   bool _turnCancelled = false;
 
+  // WS17 — turn journal. Null when no external storage dir is available, in
+  // which case journalling is simply skipped.
+  Journal? _journal;
+  int _turnIndex = 0;
+
+  /// How the current turn was started, for the journal's `trigger` field.
+  String _trigger = 'tap';
+
   // Voice settings
   List<VoiceOption> _voices = [];
   VoiceOption? _selectedVoice;
@@ -189,11 +200,34 @@ class _Home67State extends State<Home67> {
       llm: buildLlmClient(_llmProvider, claudeKey: _apiKey, geminiKey: _geminiApiKey),
       tools: spotifyTools,
     );
-    _wakeWord = WakeWordDetector(onDetected: _onMicTap);
+    _wakeWord = WakeWordDetector(onDetected: () => _onMicTap(fromWake: true));
     _initStt();
     _initTts();
     _initWakeWord();
+    _initJournal();
     _loadLlmProvider();
+  }
+
+  Future<void> _initJournal() async {
+    final sink = await FileJournalSink.create();
+    if (sink == null) {
+      debugPrint('[Journal] no external storage dir — journalling disabled');
+      return;
+    }
+    _journal = Journal(
+      sink: sink,
+      // Pinned to Haiku on purpose, independent of the Claude/Gemini toggle:
+      // a flipped toggle must not silently change what the digest looks like,
+      // or week-over-week comparisons stop meaning anything. maxTokens is
+      // raised above the conversational default because a 3-6 line digest
+      // needs ~150 output tokens and would otherwise truncate mid-line.
+      llm: ClaudeClient(
+        apiKey: _apiKey,
+        model: 'claude-haiku-4-5-20251001',
+        maxTokens: 300,
+      ),
+    );
+    debugPrint('[Journal] writing to ${sink.turnsPath}');
   }
 
   Future<void> _initWakeWord() async {
@@ -520,7 +554,7 @@ class _Home67State extends State<Home67> {
     );
   }
 
-  Future<void> _onMicTap() async {
+  Future<void> _onMicTap({bool fromWake = false}) async {
     switch (_state) {
       case AppState.listening:
         await _stt.stop();
@@ -528,6 +562,11 @@ class _Home67State extends State<Home67> {
         return;
       case AppState.speaking:
         _turnCancelled = true;
+        // The kid cut 6-7 off mid-sentence. Correlated to the turn that is
+        // currently being spoken. This marker can land *before* that turn's own
+        // row, since a streamed turn is journalled only once it finishes —
+        // the two are correlated by index `i`, not by file order.
+        unawaited(_journal?.recordBargeIn(_turnIndex) ?? Future<void>.value());
         await _tts.stop();
         _goIdle();
         return;
@@ -550,6 +589,7 @@ class _Home67State extends State<Home67> {
     });
 
     _sttTurn.reset();
+    _trigger = fromWake ? 'wake' : 'tap';
 
     if (_wakeWordAvailable) _wakeWord.stop();
 
@@ -575,6 +615,22 @@ class _Home67State extends State<Home67> {
     setState(() => _state = AppState.processing);
     _turnCancelled = false;
 
+    final turnIndex = ++_turnIndex;
+    String? toolUsed;
+    var outcome = 'ok';
+
+    // What 6-7 actually said this turn. Declared out here rather than inside
+    // the try because the journalling `finally` reads it on every exit path.
+    final spoken = StringBuffer();
+
+    // Both of these are read unconditionally by that `finally`, so a turn that
+    // exits before they are set must report 0 rather than the previous turn's
+    // timing.
+    _agentMs = 0;
+    _ttsStopwatch
+      ..stop()
+      ..reset();
+
     try {
       await _applyVoiceSettings();
       // Each sentence is spoken with its own awaited speak() call; awaiting
@@ -586,7 +642,6 @@ class _Home67State extends State<Home67> {
         ..start();
 
       final chunker = SentenceChunker();
-      final spoken = StringBuffer();
       var spokeAnything = false;
 
       await for (final event in _agent.requestReplyStream(text)) {
@@ -600,6 +655,7 @@ class _Home67State extends State<Home67> {
             _agentStopwatch.stop();
             _agentMs = _agentStopwatch.elapsedMilliseconds;
           }
+          toolUsed = event.name;
           final confirmation = await _runTool(event.name, event.args);
           if (_turnCancelled || !mounted) return;
           setState(() {
@@ -607,6 +663,9 @@ class _Home67State extends State<Home67> {
             _state = AppState.speaking;
           });
           _agent.completeTurn(text, confirmation);
+          // Recorded as spoken so the journal's chars_out covers a tool turn
+          // too — nothing else writes into `spoken` on this path.
+          spoken.write(confirmation);
           _ttsStopwatch
             ..reset()
             ..start();
@@ -640,7 +699,30 @@ class _Home67State extends State<Home67> {
       _agent.completeTurn(text, spoken.toString());
       _goIdle();
     } catch (e) {
+      outcome = 'error';
+      if (_agentStopwatch.isRunning) {
+        _agentStopwatch.stop();
+        _agentMs = _agentStopwatch.elapsedMilliseconds;
+      }
       _setError('Connection error — check internet.');
+    } finally {
+      // Journalling is fire-and-forget and never throws — it must add no
+      // latency to the turn and can never break the conversation. It sits in
+      // `finally` because a streamed turn has many exit paths (barge-in,
+      // unmounted, tool turn, error) and each must still produce exactly one
+      // turn row.
+      unawaited(_journal?.recordTurn(
+            index: turnIndex,
+            transcript: text,
+            reply: spoken.toString(),
+            trigger: _trigger,
+            sttMs: _sttMs,
+            agentMs: _agentMs,
+            ttsMs: _ttsStopwatch.elapsedMilliseconds,
+            tool: toolUsed,
+            outcome: outcome,
+          ) ??
+          Future<void>.value());
     }
   }
 

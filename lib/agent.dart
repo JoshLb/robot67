@@ -87,11 +87,18 @@ class ClaudeClient extends LlmClient {
   ClaudeClient({
     required this.apiKey,
     this.model = 'claude-haiku-4-5-20251001',
+    this.maxTokens = 120,
     http.Client? httpClient,
   }) : _http = httpClient ?? http.Client();
 
   final String apiKey;
   final String model;
+
+  /// Output cap. The conversational default is short on purpose; the WS17
+  /// rollup client raises it, because a truncated digest line is worse than
+  /// a slightly more expensive one.
+  final int maxTokens;
+
   final http.Client _http;
 
   @override
@@ -109,7 +116,7 @@ class ClaudeClient extends LlmClient {
       },
       body: jsonEncode({
         'model': model,
-        'max_tokens': 120,
+        'max_tokens': maxTokens,
         'system': systemPrompt,
         'messages': history
             .map((m) => {'role': m.role, 'content': m.content})
