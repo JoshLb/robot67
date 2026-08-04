@@ -139,13 +139,75 @@ is bad — check for the `.onnx` file instead.
 | `ww67b` | n=5000 | ~66 min | **Survived**, completed |
 | `ww67c` | n=12000 | 60 min | **Reclaimed mid-training** |
 | `ww67d` | n=8000 | ~50 min | **Survived**, completed |
+| `ww67e` | n=20000 | 25 min | **Host PC slept** — see §4.1 |
+| `ww67f` | n=20000 | 60 min | **Kernel died** after generation — see §4.2 |
 
 There is no hard cap — reclaim is stochastic pressure — but longer runs lose
 more often, and **~60 minutes is where it starts biting**.
 
-**Mitigation that works: stage the intermediate artifact, not just the final
-one.** The augmented feature files exist ~15 minutes before the model does and
-are compact:
+### 4.1 The host machine sleeping kills the run too
+
+`ww67e` died because the Windows host slept, not because Colab reclaimed
+anything. Confirmed from the event log:
+
+```
+The system has returned from a low power state.
+Sleep Time: 2026-07-27T12:10:09Z
+```
+
+**Both obvious guards are insufficient.** `powercfg /change standby-timeout-ac 0`
+and a process asserting `ES_CONTINUOUS | ES_SYSTEM_REQUIRED` only prevent sleep
+**from idle**. Neither blocks a deliberate sleep — Start → Sleep, the power
+button, or a lid close. There is no programmatic defence against that; the
+machine simply has to be left alone for the duration.
+
+### 4.2 A dead kernel looks like a live VM
+
+`ww67f` failed with `Session 'ww67f' appears to be lost (404/401)` while
+`colab sessions` still listed the runtime as `[?] gpu-t4-...`. The CLI log shows
+why it is unrecoverable:
+
+```
+GET  /api/kernels/<id> → 404      Kernel not found
+POST /api/kernels      → 404      cannot create a replacement
+```
+
+The Jupyter server itself was gone, so there was nothing to reattach to — and
+the CLI wipes `~/.config/colab-cli/sessions.json` to `{}` on cleanup, discarding
+the name→runtime mapping. **Treat a `[?]` entry as stale, not recoverable.**
+
+### 4.3 Free-tier T4 quota is exhaustible
+
+After six T4 sessions in ~36 hours, `colab new --gpu T4` began failing:
+
+```
+ColabRequestError: Failed to issue request POST .../assign?...&accelerator=T4:
+Service Unavailable
+```
+
+**Diagnostic: try `colab new -s test` with no `--gpu`.** If a CPU session
+allocates instantly, it is GPU quota rather than an outage or a stale
+assignment — wait out the cooldown instead of retrying in a loop. Stop the test
+session immediately.
+
+**Mitigation that works: stage every intermediate artifact, not just the final
+one.** `ww67f` proved the point — it finished generation cleanly and then died
+in augmentation, throwing away 50 minutes because the first checkpoint came
+*after* augmentation. `colab_full_pipeline_v5.py` now stages three artifacts:
+
+| Artifact | Ready after | A failure then costs |
+|---|---|---|
+| Clip tarball (split into 200 MB parts) | generation, ~50 min | augmentation onward only |
+| Feature `.npy` files | augmentation, ~20 min | training only, ~10 min |
+| Embedded `.onnx` | training, ~15 min | nothing |
+
+Once generation has succeeded **once**, a future run uploads the clips and
+skips it — roughly 35 minutes instead of 85, comfortably inside the reclaim
+window. The clip-staging stage is written but **not yet exercised**: the GPU
+quota ran out before it could be tested (§4.3).
+
+The augmented feature files exist ~15 minutes before the model does and are
+compact:
 
 ```
 positive_features_train.npy  49 MB   (at n_samples=8000)
