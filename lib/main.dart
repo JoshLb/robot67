@@ -12,6 +12,9 @@ import 'speech.dart';
 import 'stt_turn.dart';
 import 'wake_word.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'voice_options.dart';
+import 'voice_settings.dart';
+import 'sentence_chunker.dart';
 
 const String _apiKey = String.fromEnvironment('CLAUDE_API_KEY');
 const String _geminiApiKey = String.fromEnvironment('GEMINI_API_KEY');
@@ -162,6 +165,10 @@ class _Home67State extends State<Home67> {
   int _sttMs = 0;
   int _agentMs = 0;
 
+  // Set true by a barge-in tap during a turn so the streaming loop stops
+  // speaking/consuming instead of continuing to the next queued sentence.
+  bool _turnCancelled = false;
+
   // WS17 — turn journal. Null when no external storage dir is available, in
   // which case journalling is simply skipped.
   Journal? _journal;
@@ -171,10 +178,13 @@ class _Home67State extends State<Home67> {
   String _trigger = 'tap';
 
   // Voice settings
-  List<Map<String, String>> _voices = [];
-  String? _selectedVoice;
+  List<VoiceOption> _voices = [];
+  VoiceOption? _selectedVoice;
   double _rate = 0.45;
   double _pitch = 1.1;
+  // A persisted selection is read before the voice list loads; it's matched to
+  // a real VoiceOption once _initTts has the list (name+locale must both match).
+  ({String name, String locale})? _savedVoice;
 
   @override
   void initState() {
@@ -261,7 +271,8 @@ class _Home67State extends State<Home67> {
     await _tts.setSpeechRate(_rate);
     await _tts.setPitch(_pitch);
     _tts.setCompletionHandler(() {
-      if (mounted) _goIdle();
+      // Idle is now driven explicitly at the end of a turn in `_sendToClaude`
+      // (a streamed reply speaks several utterances, each of which fires this).
     });
     _tts.setCancelHandler(() {
       if (mounted) _goIdle();
@@ -281,28 +292,50 @@ class _Home67State extends State<Home67> {
       );
     });
 
-    // Load available voices
+    // Restore persisted rate/pitch/voice before applying them.
+    await _loadVoiceSettings();
+    await _tts.setSpeechRate(_rate);
+    await _tts.setPitch(_pitch);
+
+    // Load available voices, keep English ones, classify local-vs-network.
     final raw = await _tts.getVoices;
     debugPrint('[TTS] getVoices raw: $raw');
     if (raw != null && mounted) {
-      final all = (raw as List)
-          .map((v) => (v as Map).map((k, val) => MapEntry(k.toString(), val.toString())))
+      final english = (raw as List)
+          .map((v) =>
+              (v as Map).map((k, val) => MapEntry(k.toString(), val.toString())))
           .where((v) {
             final locale = (v['locale'] ?? v['language'] ?? '').toLowerCase();
             return locale.startsWith('en');
           })
-          .toList()
-        ..sort((a, b) => (a['name'] ?? '').compareTo(b['name'] ?? ''));
-      debugPrint('[TTS] voices loaded: ${all.length}');
-      setState(() => _voices = all);
+          .toList();
+      final classified = classifyVoices(english);
+      debugPrint('[TTS] voices loaded: ${classified.length}');
+
+      // Re-attach a persisted selection now that we have real VoiceOptions.
+      VoiceOption? restored;
+      final saved = _savedVoice;
+      if (saved != null) {
+        for (final v in classified) {
+          if (v.name == saved.name && v.locale == saved.locale) {
+            restored = v;
+            break;
+          }
+        }
+      }
+      setState(() {
+        _voices = classified;
+        _selectedVoice = restored ?? _selectedVoice;
+      });
     }
   }
 
   Future<void> _applyVoiceSettings() async {
     await _tts.setSpeechRate(_rate);
     await _tts.setPitch(_pitch);
-    if (_selectedVoice != null) {
-      await _tts.setVoice({'name': _selectedVoice!, 'locale': 'en-US'});
+    final voice = _selectedVoice;
+    if (voice != null) {
+      await _tts.setVoice({'name': voice.name, 'locale': voice.locale});
     }
   }
 
@@ -321,6 +354,29 @@ class _Home67State extends State<Home67> {
         _llmProvider = provider;
         _agent.setLlm(buildLlmClient(provider, claudeKey: _apiKey, geminiKey: _geminiApiKey));
       });
+    }
+  }
+
+  Future<void> _loadVoiceSettings() async {
+    final prefs = await SharedPreferences.getInstance();
+    final rate = prefs.getDouble(kRatePrefKey);
+    final pitch = prefs.getDouble(kPitchPrefKey);
+    final voice = decodeVoice(prefs.getString(kVoicePrefKey));
+    if (!mounted) return;
+    setState(() {
+      if (rate != null) _rate = rate;
+      if (pitch != null) _pitch = pitch;
+      _savedVoice = voice;
+    });
+  }
+
+  Future<void> _saveVoiceSettings() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setDouble(kRatePrefKey, _rate);
+    await prefs.setDouble(kPitchPrefKey, _pitch);
+    final voice = _selectedVoice;
+    if (voice != null) {
+      await prefs.setString(kVoicePrefKey, encodeVoice(voice.name, voice.locale));
     }
   }
 
@@ -417,6 +473,7 @@ class _Home67State extends State<Home67> {
                     onChanged: (v) {
                       setSheet(() => _rate = v);
                       setState(() => _rate = v);
+                      _saveVoiceSettings();
                     },
                   ),
                   const SizedBox(height: 8),
@@ -432,6 +489,7 @@ class _Home67State extends State<Home67> {
                     onChanged: (v) {
                       setSheet(() => _pitch = v);
                       setState(() => _pitch = v);
+                      _saveVoiceSettings();
                     },
                   ),
                   const SizedBox(height: 16),
@@ -445,23 +503,30 @@ class _Home67State extends State<Home67> {
                             itemCount: _voices.length,
                             itemBuilder: (_, i) {
                               final v = _voices[i];
-                              final name = v['name'] ?? '';
-                              final selected = _selectedVoice == name;
+                              final selected = _selectedVoice != null &&
+                                  _selectedVoice!.name == v.name &&
+                                  _selectedVoice!.locale == v.locale;
                               return ListTile(
                                 dense: true,
                                 title: Text(
-                                  name,
+                                  v.isNetwork ? '${v.name}  (online)' : v.name,
                                   style: TextStyle(
-                                    color: selected ? Colors.white : Colors.white54,
+                                    color: selected
+                                        ? Colors.white
+                                        : (v.isNetwork
+                                            ? Colors.white38
+                                            : Colors.white54),
                                     fontSize: 13,
                                   ),
                                 ),
                                 trailing: selected
-                                    ? const Icon(Icons.check, color: Colors.white, size: 16)
+                                    ? const Icon(Icons.check,
+                                        color: Colors.white, size: 16)
                                     : null,
                                 onTap: () {
-                                  setSheet(() => _selectedVoice = name);
-                                  setState(() => _selectedVoice = name);
+                                  setSheet(() => _selectedVoice = v);
+                                  setState(() => _selectedVoice = v);
+                                  _saveVoiceSettings();
                                 },
                               );
                             },
@@ -496,8 +561,11 @@ class _Home67State extends State<Home67> {
         _goIdle();
         return;
       case AppState.speaking:
+        _turnCancelled = true;
         // The kid cut 6-7 off mid-sentence. Correlated to the turn that is
-        // currently being spoken.
+        // currently being spoken. This marker can land *before* that turn's own
+        // row, since a streamed turn is journalled only once it finishes —
+        // the two are correlated by index `i`, not by file order.
         unawaited(_journal?.recordBargeIn(_turnIndex) ?? Future<void>.value());
         await _tts.stop();
         _goIdle();
@@ -545,67 +613,138 @@ class _Home67State extends State<Home67> {
   Future<void> _sendToClaude(String text) async {
     await _stt.stop();
     setState(() => _state = AppState.processing);
+    _turnCancelled = false;
 
     final turnIndex = ++_turnIndex;
     String? toolUsed;
+    var outcome = 'ok';
+
+    // What 6-7 actually said this turn. Declared out here rather than inside
+    // the try because the journalling `finally` reads it on every exit path.
+    final spoken = StringBuffer();
+
+    // Both of these are read unconditionally by that `finally`, so a turn that
+    // exits before they are set must report 0 rather than the previous turn's
+    // timing.
+    _agentMs = 0;
+    _ttsStopwatch
+      ..stop()
+      ..reset();
 
     try {
+      await _applyVoiceSettings();
+      // Each sentence is spoken with its own awaited speak() call; awaiting
+      // completion serializes them so they play in natural order.
+      await _tts.awaitSpeakCompletion(true);
+
       _agentStopwatch
         ..reset()
         ..start();
-      final reply = await _agent.requestReply(text);
-      _agentStopwatch.stop();
-      _agentMs = _agentStopwatch.elapsedMilliseconds;
 
-      final String spokenText;
-      if (reply is ToolCallReply) {
-        toolUsed = reply.name;
-        spokenText = await _runTool(reply.name, reply.args);
-      } else {
-        spokenText = (reply as TextReply).text;
+      final chunker = SentenceChunker();
+      var spokeAnything = false;
+
+      await for (final event in _agent.requestReplyStream(text)) {
+        if (_turnCancelled || !mounted) return;
+
+        if (event is ToolCallEvent) {
+          // Tool turn: stop streaming text; run the tool and speak the
+          // app-templated confirmation built from its result (WS15: tool turns
+          // are not streamed).
+          if (_agentStopwatch.isRunning) {
+            _agentStopwatch.stop();
+            _agentMs = _agentStopwatch.elapsedMilliseconds;
+          }
+          toolUsed = event.name;
+          final confirmation = await _runTool(event.name, event.args);
+          if (_turnCancelled || !mounted) return;
+          setState(() {
+            _response = confirmation;
+            _state = AppState.speaking;
+          });
+          _agent.completeTurn(text, confirmation);
+          // Recorded as spoken so the journal's chars_out covers a tool turn
+          // too — nothing else writes into `spoken` on this path.
+          spoken.write(confirmation);
+          _ttsStopwatch
+            ..reset()
+            ..start();
+          await _tts.speak(prepareForSpeech(confirmation));
+          if (_turnCancelled || !mounted) return;
+          _goIdle();
+          return;
+        }
+
+        // Text turn: feed the delta into the chunker and speak whole sentences.
+        final delta = (event as TextDelta).text;
+        if (_agentStopwatch.isRunning) {
+          _agentStopwatch.stop();
+          _agentMs = _agentStopwatch.elapsedMilliseconds;
+        }
+        for (final sentence in chunker.add(delta)) {
+          spokeAnything =
+              await _speakStreamedSentence(sentence, spoken, spokeAnything);
+          if (_turnCancelled || !mounted) return;
+        }
       }
 
-      if (!mounted) return;
-      await _applyVoiceSettings();
-      setState(() {
-        _response = spokenText;
-        _state = AppState.speaking;
-      });
-      _agent.completeTurn(text, spokenText);
-      _ttsStopwatch
-        ..reset()
-        ..start();
-      await _tts.speak(prepareForSpeech(spokenText));
+      // Stream ended: speak the final partial sentence, if any.
+      final tail = chunker.flush();
+      if (tail != null) {
+        spokeAnything =
+            await _speakStreamedSentence(tail, spoken, spokeAnything);
+        if (_turnCancelled || !mounted) return;
+      }
 
+      _agent.completeTurn(text, spoken.toString());
+      _goIdle();
+    } catch (e) {
+      outcome = 'error';
+      if (_agentStopwatch.isRunning) {
+        _agentStopwatch.stop();
+        _agentMs = _agentStopwatch.elapsedMilliseconds;
+      }
+      _setError('Connection error — check internet.');
+    } finally {
       // Journalling is fire-and-forget and never throws — it must add no
-      // latency to the turn and can never break the conversation.
+      // latency to the turn and can never break the conversation. It sits in
+      // `finally` because a streamed turn has many exit paths (barge-in,
+      // unmounted, tool turn, error) and each must still produce exactly one
+      // turn row.
       unawaited(_journal?.recordTurn(
             index: turnIndex,
             transcript: text,
-            reply: spokenText,
+            reply: spoken.toString(),
             trigger: _trigger,
             sttMs: _sttMs,
             agentMs: _agentMs,
             ttsMs: _ttsStopwatch.elapsedMilliseconds,
             tool: toolUsed,
-            outcome: 'ok',
+            outcome: outcome,
           ) ??
           Future<void>.value());
-    } catch (e) {
-      unawaited(_journal?.recordTurn(
-            index: turnIndex,
-            transcript: text,
-            reply: '',
-            trigger: _trigger,
-            sttMs: _sttMs,
-            agentMs: _agentStopwatch.elapsedMilliseconds,
-            ttsMs: 0,
-            tool: toolUsed,
-            outcome: 'error',
-          ) ??
-          Future<void>.value());
-      _setError('Connection error — check internet.');
     }
+  }
+
+  /// Speaks one streamed sentence, flipping to the speaking state and starting
+  /// the TTS latency stopwatch on the first one. Returns the updated
+  /// "have we spoken anything yet" flag.
+  Future<bool> _speakStreamedSentence(
+    String sentence,
+    StringBuffer spoken,
+    bool spokeAnything,
+  ) async {
+    if (!spokeAnything) {
+      _ttsStopwatch
+        ..reset()
+        ..start();
+      setState(() => _state = AppState.speaking);
+    }
+    if (spoken.isNotEmpty) spoken.write(' ');
+    spoken.write(sentence);
+    setState(() => _response = spoken.toString());
+    await _tts.speak(prepareForSpeech(sentence));
+    return true;
   }
 
   Future<String> _runTool(String name, Map<String, dynamic> args) async {

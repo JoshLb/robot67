@@ -30,7 +30,7 @@ class ThrowingJournalSink implements JournalSink {
 }
 
 /// Returns a fixed text reply and records what it was asked.
-class FakeLlm implements LlmClient {
+class FakeLlm extends LlmClient {
   FakeLlm(this.reply);
   final String reply;
   final List<String> systemPrompts = [];
@@ -53,7 +53,7 @@ class FakeLlm implements LlmClient {
 }
 
 /// Fails [failTimes] calls, then succeeds.
-class FlakyLlm implements LlmClient {
+class FlakyLlm extends LlmClient {
   FlakyLlm({required this.failTimes, this.reply = 'recovered line'});
   final int failTimes;
   final String reply;
@@ -72,7 +72,7 @@ class FlakyLlm implements LlmClient {
 }
 
 /// Returns a ToolCallReply, which the rollup must ignore.
-class ToolCallingLlm implements LlmClient {
+class ToolCallingLlm extends LlmClient {
   int calls = 0;
 
   @override
@@ -87,7 +87,7 @@ class ToolCallingLlm implements LlmClient {
 }
 
 /// Records the maximum number of concurrently in-flight `ask` calls.
-class ConcurrencyProbeLlm implements LlmClient {
+class ConcurrencyProbeLlm extends LlmClient {
   int inFlight = 0;
   int maxInFlight = 0;
   int calls = 0;
