@@ -248,6 +248,53 @@ void main() {
     });
   });
 
+  group('ClaudeClient maxTokens', () {
+    test('defaults to 120 on the wire', () async {
+      late Map<String, dynamic> sent;
+      final client = ClaudeClient(
+        apiKey: 'k',
+        httpClient: MockClient((req) async {
+          sent = jsonDecode(req.body) as Map<String, dynamic>;
+          return http.Response(
+            jsonEncode({
+              'content': [
+                {'type': 'text', 'text': 'hi'},
+              ],
+            }),
+            200,
+          );
+        }),
+      );
+
+      await client.ask('sys', [(role: 'user', content: 'hello')]);
+
+      expect(sent['max_tokens'], 120);
+    });
+
+    test('sends the configured maxTokens when overridden', () async {
+      late Map<String, dynamic> sent;
+      final client = ClaudeClient(
+        apiKey: 'k',
+        maxTokens: 300,
+        httpClient: MockClient((req) async {
+          sent = jsonDecode(req.body) as Map<String, dynamic>;
+          return http.Response(
+            jsonEncode({
+              'content': [
+                {'type': 'text', 'text': 'hi'},
+              ],
+            }),
+            200,
+          );
+        }),
+      );
+
+      await client.ask('sys', [(role: 'user', content: 'hello')]);
+
+      expect(sent['max_tokens'], 300);
+    });
+  });
+
   group('GeminiClient', () {
     test('sends system instruction and history, parses the reply text', () async {
       late http.Request captured;
