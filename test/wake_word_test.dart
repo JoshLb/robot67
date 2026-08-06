@@ -1,4 +1,5 @@
 import 'dart:typed_data';
+import 'dart:ui' show AppLifecycleState;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:robot67/wake_word.dart';
 
@@ -134,6 +135,69 @@ void main() {
       ]);
       expect(blankName.inputName, ClassifierSpec.fallbackInputName);
       expect(blankName.windowSize, ClassifierSpec.fallbackWindowSize);
+    });
+  });
+
+  // 6-7 must listen for its name only while the screen is on and the app is
+  // in front. There is no foreground service in AndroidManifest.xml, so
+  // Android revokes mic access from a backgrounded app anyway — capture there
+  // dies silently and never restarts. `shouldWakeWordListen` is the single
+  // pure predicate `_Home67State` consults from both its lifecycle callback
+  // and `_goIdle`, kept here (rather than as branching inside the widget) for
+  // the same reason WakeWordPipelineState is: the widget can't be unit-tested
+  // without STT/TTS/ONNX platform channels, but this decision can.
+  group('shouldWakeWordListen', () {
+    test('listens when resumed, idle, and available', () {
+      expect(
+        shouldWakeWordListen(
+          lifecycle: AppLifecycleState.resumed,
+          isIdle: true,
+          available: true,
+        ),
+        isTrue,
+      );
+    });
+
+    test('does not listen in any non-resumed lifecycle state', () {
+      for (final lifecycle in AppLifecycleState.values) {
+        if (lifecycle == AppLifecycleState.resumed) continue;
+        expect(
+          shouldWakeWordListen(
+            lifecycle: lifecycle,
+            isIdle: true,
+            available: true,
+          ),
+          isFalse,
+          reason:
+              '$lifecycle means the screen is off or 6-7 is not in front; '
+              'Android would revoke the mic regardless',
+        );
+      }
+    });
+
+    test('does not listen mid-turn, even while resumed', () {
+      expect(
+        shouldWakeWordListen(
+          lifecycle: AppLifecycleState.resumed,
+          isIdle: false,
+          available: true,
+        ),
+        isFalse,
+        reason:
+            'STT owns the mic during a turn, and 6-7 must not wake itself '
+            'on its own TTS',
+      );
+    });
+
+    test('does not listen when the models never loaded', () {
+      expect(
+        shouldWakeWordListen(
+          lifecycle: AppLifecycleState.resumed,
+          isIdle: true,
+          available: false,
+        ),
+        isFalse,
+      );
     });
   });
 
