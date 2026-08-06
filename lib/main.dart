@@ -142,7 +142,7 @@ class Home67 extends StatefulWidget {
   State<Home67> createState() => _Home67State();
 }
 
-class _Home67State extends State<Home67> {
+class _Home67State extends State<Home67> with WidgetsBindingObserver {
   final SpeechToText _stt = SpeechToText();
   final FlutterTts _tts = FlutterTts();
 
@@ -152,6 +152,13 @@ class _Home67State extends State<Home67> {
   bool _sttAvailable = false;
   bool _resultSent = false;
   bool _wakeWordAvailable = false;
+
+  // Screen-on/foreground tracking. 6-7 listens for its name only while
+  // resumed — see [shouldWakeWordListen]. Seeded from the binding rather than
+  // assumed `resumed`, because init can run while the app is already
+  // backgrounded (e.g. relaunched by the OS).
+  AppLifecycleState _lifecycle =
+      WidgetsBinding.instance.lifecycleState ?? AppLifecycleState.resumed;
   late final Agent67 _agent;
   late final SpotifyController _spotify;
   late final WakeWordDetector _wakeWord;
@@ -189,6 +196,7 @@ class _Home67State extends State<Home67> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _spotify = SpotifyController(
       remote: SdkSpotifyRemote(
         clientId: _spotifyClientId,
@@ -233,8 +241,30 @@ class _Home67State extends State<Home67> {
   Future<void> _initWakeWord() async {
     _wakeWordAvailable = await _wakeWord.init();
     debugPrint('[WakeWord] available: $_wakeWordAvailable');
-    if (_wakeWordAvailable && mounted && _state == AppState.idle) {
+    if (mounted) _syncWakeWord();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    super.didChangeAppLifecycleState(state);
+    _lifecycle = state;
+    _syncWakeWord();
+  }
+
+  /// Brings the detector in line with whether 6-7 should be listening right
+  /// now. The only place `start()`/`stop()` are called from, so the screen
+  /// state, the turn state, and the mic can't drift out of sync — every
+  /// caller just reports what changed and lets the predicate decide.
+  void _syncWakeWord() {
+    final shouldListen = shouldWakeWordListen(
+      lifecycle: _lifecycle,
+      isIdle: _state == AppState.idle,
+      available: _wakeWordAvailable,
+    );
+    if (shouldListen) {
       _wakeWord.start();
+    } else {
+      _wakeWord.stop();
     }
   }
 
@@ -591,7 +621,8 @@ class _Home67State extends State<Home67> {
     _sttTurn.reset();
     _trigger = fromWake ? 'wake' : 'tap';
 
-    if (_wakeWordAvailable) _wakeWord.stop();
+    // `_state` is already `listening` above, so this stops the detector.
+    _syncWakeWord();
 
     _sttStopwatch
       ..reset()
@@ -794,11 +825,15 @@ class _Home67State extends State<Home67> {
 
   void _goIdle() {
     setState(() => _state = AppState.idle);
-    if (_wakeWordAvailable) _wakeWord.start();
+    // Only re-arms if the screen is still on — returning to idle while
+    // backgrounded (a turn that finished after the screen locked) must not
+    // reopen the mic.
+    _syncWakeWord();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _stt.cancel();
     _tts.stop();
     _wakeWord.dispose();

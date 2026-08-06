@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:typed_data';
+import 'dart:ui' show AppLifecycleState;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_onnxruntime/flutter_onnxruntime.dart';
@@ -151,6 +152,30 @@ class WakeWordPipelineState {
   }
 }
 
+/// Whether the wake-word detector should be capturing audio right now.
+///
+/// The single predicate behind "6-7 listens only when the screen is on": it
+/// is consulted both by the app's lifecycle callback and by the return-to-idle
+/// path, so those two can never disagree about whether the mic should be hot.
+///
+/// Only [AppLifecycleState.resumed] counts as listening. On Android the screen
+/// going off walks `inactive -> hidden -> paused`, and this app declares no
+/// foreground service (see `AndroidManifest.xml` — `RECORD_AUDIO` only), so
+/// the OS revokes mic access in every one of those states anyway. Treating
+/// anything but `resumed` as "not listening" makes the app's belief match what
+/// the platform actually permits, instead of leaving a dead capture stream
+/// that looks alive.
+///
+/// [isIdle] is false for the whole of a turn (listening/processing/speaking):
+/// STT owns the mic then, and 6-7 must not wake itself on its own TTS.
+bool shouldWakeWordListen({
+  required AppLifecycleState lifecycle,
+  required bool isIdle,
+  required bool available,
+}) {
+  return available && isIdle && lifecycle == AppLifecycleState.resumed;
+}
+
 class WakeWordDetector {
   WakeWordDetector({required this.onDetected});
 
@@ -183,6 +208,13 @@ class WakeWordDetector {
   // same session — findings §2.3 flags concurrent-session behavior as
   // unconfirmed, so this avoids the question for a single session entirely.
   Future<void> _processingChain = Future<void>.value();
+
+  // The in-flight `_recorder.stop()` from the last stop(), if any. Awaited
+  // before starting a new stream: the detector is now cycled on every screen
+  // on/off, so a quick off-then-on can call start() while the previous
+  // teardown is still pending, and starting a capture on a recorder that is
+  // mid-stop loses the new stream.
+  Future<void> _teardown = Future<void>.value();
 
   Future<bool> init() async {
     try {
@@ -228,6 +260,10 @@ class WakeWordDetector {
 
   Future<void> _startStream() async {
     try {
+      // Let any previous teardown finish before touching the recorder again.
+      await _teardown;
+      if (!_running) return;
+
       // Verified against ws12-api-findings.md §1.4: `hasPermission()` both
       // checks and (by default, `request: true`) requests the OS microphone
       // permission; the package's own documented usage pattern calls this
@@ -265,7 +301,25 @@ class WakeWordDetector {
         await _recorder.stop();
         return;
       }
-      _subscription = stream.listen(_onAudioChunk);
+      // A capture stream can end without stop() being called — most often
+      // because Android revoked mic access when 6-7 left the foreground. Both
+      // handlers clear `_running`, otherwise the detector sits believing it
+      // is listening and the `_running` guard in start() makes every later
+      // restart a silent no-op.
+      _subscription = stream.listen(
+        _onAudioChunk,
+        onError: (Object e) {
+          debugPrint('[WakeWord] audio stream error: $e');
+          stop();
+        },
+        onDone: () {
+          if (_running) {
+            debugPrint('[WakeWord] audio stream closed unexpectedly');
+            stop();
+          }
+        },
+        cancelOnError: true,
+      );
     } catch (e) {
       // Fail safe: if permission-checking or stream-starting throws, don't
       // leave the detector wedged in a "started but never streaming" state
@@ -442,7 +496,14 @@ class WakeWordDetector {
     _running = false;
     _subscription?.cancel();
     _subscription = null;
-    _recorder.stop();
+    // Kept so the next _startStream() can await it — see [_teardown]. Errors
+    // are swallowed: a recorder that was never actually capturing (permission
+    // denied, stream already dead) throws here, and that must not become an
+    // unhandled async error on a path the caller doesn't await.
+    _teardown = _recorder.stop().catchError((Object e) {
+      debugPrint('[WakeWord] recorder stop failed: $e');
+      return null;
+    });
   }
 
   void dispose() {

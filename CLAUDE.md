@@ -88,6 +88,16 @@ calls never run concurrently against the same session. `WakeWordPipelineState`
 is kept as an isolated, separately-testable class specifically so its rolling
 buffers/reset logic can be tested without the concrete audio/ONNX I/O.
 
+The mic is open **only while the app is `AppLifecycleState.resumed` and the
+state machine is idle** — the pure `shouldWakeWordListen()` predicate decides,
+and `_Home67State._syncWakeWord()` is the only caller of the detector's
+`start()`/`stop()` so screen state and turn state can't drift apart. This app
+deliberately declares no foreground service (`AndroidManifest.xml` grants only
+`RECORD_AUDIO`), so Android revokes mic access the moment 6-7 leaves the
+foreground; listening only when `resumed` keeps the app's belief matched to
+what the OS actually permits. If you ever want wake-on-screen-off, that needs
+a foreground service + notification, not a change to this predicate.
+
 **`lib/stt_turn.dart`'s `SttTurnAccumulator`** exists because some platform STT
 backends mark results `finalResult: true` at every natural pause mid-sentence,
 not just at the end of a turn — it joins every chunk seen during a turn and
