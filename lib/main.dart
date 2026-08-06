@@ -9,8 +9,10 @@ import 'journal.dart';
 import 'spotify.dart';
 import 'face.dart';
 import 'speech.dart';
+import 'screen_wake.dart';
 import 'stt_turn.dart';
 import 'wake_word.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'voice_options.dart';
 import 'voice_settings.dart';
@@ -266,6 +268,40 @@ class _Home67State extends State<Home67> with WidgetsBindingObserver {
     } else {
       _wakeWord.stop();
     }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Initial orientation at startup, plus any MediaQuery change.
+    _syncWakelock();
+  }
+
+  @override
+  void didChangeMetrics() {
+    super.didChangeMetrics();
+    // Fires on rotation — the dock going in or out of landscape.
+    _syncWakelock();
+  }
+
+  /// Brings the screen wakelock in line with whether 6-7 is docked. The only
+  /// caller of enable/disable, so the orientation and the flag cannot drift
+  /// apart — the same single-decision-point pattern as [_syncWakeWord].
+  ///
+  /// Deliberately not called from `build()`: that method must stay free of
+  /// side effects, and it runs far more often than the orientation changes.
+  void _syncWakelock() {
+    if (!mounted) return;
+    final awake = shouldKeepScreenAwake(
+      orientation: MediaQuery.of(context).orientation,
+    );
+    // Fire-and-forget: a wakelock that fails to apply must never break the
+    // app. Worst case the screen times out exactly as it does today.
+    unawaited(
+      (awake ? WakelockPlus.enable() : WakelockPlus.disable()).catchError(
+        (Object e) => debugPrint('[Wakelock] sync to $awake failed: $e'),
+      ),
+    );
   }
 
   Future<void> _initStt() async {
