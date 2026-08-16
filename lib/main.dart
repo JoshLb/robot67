@@ -32,6 +32,14 @@ const String _spotifyRedirectUrl = String.fromEnvironment('SPOTIFY_REDIRECT_URL'
 // [Latency] stt= numbers this file prints.
 const Duration _sttPauseFor = Duration(milliseconds: 3000);
 
+// How long the reply stream may go without producing an event before the turn
+// is abandoned. This is an *inactivity* timeout between events, not a budget
+// for the whole reply, so a long streamed answer is never cut off mid-thought.
+// Without it a stalled connection leaves the face stuck in `thinking` forever:
+// tapping during `processing` is deliberately ignored, so there is no way for
+// a kid to break out of a wedged turn.
+const Duration _replyStallTimeout = Duration(seconds: 20);
+
 const String _spine = '''
 You are 6-7, a friendly voice helper that lives in a small robot with a screen face.
 You talk with kids and help them explore what they're curious about.
@@ -147,8 +155,6 @@ class _Home67State extends State<Home67> with WidgetsBindingObserver {
   final FlutterTts _tts = FlutterTts();
 
   AppState _state = AppState.idle;
-  String _transcript = '';
-  String _response = '';
   bool _sttAvailable = false;
   bool _resultSent = false;
   bool _wakeWordAvailable = false;
@@ -271,8 +277,13 @@ class _Home67State extends State<Home67> with WidgetsBindingObserver {
   Future<void> _initStt() async {
     _sttAvailable = await _stt.initialize(
       onError: (e) {
+        // Transport-level STT errors (`error_no_match`, `error_speech_timeout`)
+        // are ordinary ways for a turn to end — nobody spoke, or the engine
+        // heard nothing it could parse. Ending the turn silently is correct;
+        // speaking here would make 6-7 apologise every time a kid walked away
+        // mid-turn.
         debugPrint('[STT] error: ${e.errorMsg}');
-        _setError('Mic error: ${e.errorMsg}');
+        if (mounted) _goIdle();
       },
       onStatus: (status) {
         debugPrint('[STT] status: $status  state=$_state');
@@ -300,6 +311,11 @@ class _Home67State extends State<Home67> with WidgetsBindingObserver {
     await _tts.setLanguage('en-US');
     await _tts.setSpeechRate(_rate);
     await _tts.setPitch(_pitch);
+    // Each sentence is spoken with its own awaited speak() call; awaiting
+    // completion serializes them so they play in natural order. Set once here
+    // rather than per-turn so the failure path in `_failTurn` — which speaks
+    // outside a normal turn — gets the same serialization.
+    await _tts.awaitSpeakCompletion(true);
     _tts.setCompletionHandler(() {
       // Idle is now driven explicitly at the end of a turn in `_sendToClaude`
       // (a streamed reply speaks several utterances, each of which fires this).
@@ -607,14 +623,12 @@ class _Home67State extends State<Home67> with WidgetsBindingObserver {
     }
 
     if (!_sttAvailable) {
-      setState(() => _response = 'Microphone not available on this device.');
+      await _failTurn("My ears aren't working right now.");
       return;
     }
 
     setState(() {
       _state = AppState.listening;
-      _transcript = '';
-      _response = '';
       _resultSent = false;
     });
 
@@ -632,8 +646,10 @@ class _Home67State extends State<Home67> with WidgetsBindingObserver {
       onResult: (result) {
         debugPrint('[STT] result: "${result.recognizedWords}" final=${result.finalResult}');
         if (!mounted) return;
-        final live = _sttTurn.addResult(result.recognizedWords, isFinal: result.finalResult);
-        setState(() => _transcript = live);
+        // Accumulating the turn is the point of this call — the live
+        // transcript isn't rendered anywhere (the UI is the face alone), so
+        // there is nothing here to setState for.
+        _sttTurn.addResult(result.recognizedWords, isFinal: result.finalResult);
       },
       listenFor: const Duration(seconds: 20),
       pauseFor: _sttPauseFor,
@@ -664,9 +680,6 @@ class _Home67State extends State<Home67> with WidgetsBindingObserver {
 
     try {
       await _applyVoiceSettings();
-      // Each sentence is spoken with its own awaited speak() call; awaiting
-      // completion serializes them so they play in natural order.
-      await _tts.awaitSpeakCompletion(true);
 
       _agentStopwatch
         ..reset()
@@ -675,7 +688,8 @@ class _Home67State extends State<Home67> with WidgetsBindingObserver {
       final chunker = SentenceChunker();
       var spokeAnything = false;
 
-      await for (final event in _agent.requestReplyStream(text)) {
+      await for (final event
+          in _agent.requestReplyStream(text).timeout(_replyStallTimeout)) {
         if (_turnCancelled || !mounted) return;
 
         if (event is ToolCallEvent) {
@@ -689,10 +703,7 @@ class _Home67State extends State<Home67> with WidgetsBindingObserver {
           toolUsed = event.name;
           final confirmation = await _runTool(event.name, event.args);
           if (_turnCancelled || !mounted) return;
-          setState(() {
-            _response = confirmation;
-            _state = AppState.speaking;
-          });
+          setState(() => _state = AppState.speaking);
           _agent.completeTurn(text, confirmation);
           // Recorded as spoken so the journal's chars_out covers a tool turn
           // too — nothing else writes into `spoken` on this path.
@@ -735,7 +746,12 @@ class _Home67State extends State<Home67> with WidgetsBindingObserver {
         _agentStopwatch.stop();
         _agentMs = _agentStopwatch.elapsedMilliseconds;
       }
-      _setError('Connection error — check internet.');
+      debugPrint('[Turn] failed: $e');
+      // A turn that dies here (no network, a stalled stream, a rejected API
+      // key) previously ended in silence, which a kid reads as being ignored.
+      // Say something instead — a spoken failure is the same beat Spotify
+      // failures already use.
+      await _failTurn('Sorry, my brain went quiet for a second. Try again?');
     } finally {
       // Journalling is fire-and-forget and never throws — it must add no
       // latency to the turn and can never break the conversation. It sits in
@@ -773,7 +789,6 @@ class _Home67State extends State<Home67> with WidgetsBindingObserver {
     }
     if (spoken.isNotEmpty) spoken.write(' ');
     spoken.write(sentence);
-    setState(() => _response = spoken.toString());
     await _tts.speak(prepareForSpeech(sentence));
     return true;
   }
@@ -817,9 +832,21 @@ class _Home67State extends State<Home67> with WidgetsBindingObserver {
     }
   }
 
-  void _setError(String msg) {
+  /// Ends a turn on a failure the kid would otherwise experience as 6-7
+  /// silently ignoring them, by saying [line] out loud and then going idle.
+  ///
+  /// Only failures that are genuine dead ends come through here — a missing
+  /// microphone, or a reply that never arrived. Ordinary turn endings (STT
+  /// heard nothing, the kid barged in) stay silent.
+  Future<void> _failTurn(String line) async {
     if (!mounted) return;
-    setState(() => _response = msg);
+    setState(() => _state = AppState.speaking);
+    try {
+      await _tts.speak(prepareForSpeech(line));
+    } catch (e) {
+      debugPrint('[TTS] failed to speak failure line: $e');
+    }
+    if (!mounted) return;
     _goIdle();
   }
 

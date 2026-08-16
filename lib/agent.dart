@@ -165,7 +165,7 @@ class ClaudeClient extends LlmClient {
           })
           ..body = jsonEncode({
             'model': model,
-            'max_tokens': 120,
+            'max_tokens': maxTokens,
             'stream': true,
             'system': systemPrompt,
             'messages': history
