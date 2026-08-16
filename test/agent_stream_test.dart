@@ -78,6 +78,21 @@ void main() {
           ['Hello', ' there.']);
     });
 
+    test('sends the configured maxTokens, not a hardcoded default', () async {
+      Map<String, dynamic>? sentBody;
+      final client = ClaudeClient(
+        apiKey: 'k',
+        maxTokens: 300,
+        httpClient: MockClient.streaming((req, body) async {
+          sentBody =
+              jsonDecode(await body.bytesToString()) as Map<String, dynamic>;
+          return http.StreamedResponse(const Stream.empty(), 200);
+        }),
+      );
+      await client.askStream('sys', const []).toList();
+      expect(sentBody!['max_tokens'], 300);
+    });
+
     test('emits a tool call event assembled from input_json deltas', () async {
       final sse = [
         'data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t1","name":"play_music","input":{}}}',
